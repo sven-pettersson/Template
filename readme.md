@@ -23,6 +23,137 @@ docker compose down         # stoppar, databasen finns kvar
 docker compose down -v      # stoppar och raderar databasvolymen
 ```
 
+## Kom igång steg för steg
+
+Kommandona är skrivna för bash (Git Bash på Windows, eller terminalen på macOS och Linux). Kör dem i projektroten.
+
+### 1. Installera verktygen
+
+| Verktyg | Behövs för | Kontrollera med |
+|---|---|---|
+| [Docker Desktop](https://www.docker.com/products/docker-desktop/) (på Windows med WSL 2) | Att köra stacken | `docker --version` och `docker compose version` |
+| Git | Att hämta koden | `git --version` |
+| Python 3.14 (valfritt) | Hjälpskriptet `stack.py` och att köra tester lokalt | `python --version` |
+| Node 24 (valfritt) | Frontend med hot reload | `node --version` |
+
+### 2. Hämta koden
+
+```bash
+git clone <repo-url> Template
+cd Template
+```
+
+### 3. Starta Docker
+
+Starta Docker Desktop och vänta tills den visar att motorn kör. Kontrollera sedan:
+
+```bash
+docker info > /dev/null && echo "Docker kör"
+```
+
+Får du `failed to connect to the docker API` är Docker Desktop inte igång.
+
+### 4. Skapa `.env`
+
+```bash
+cp .env.example .env
+```
+
+Öppna `.env` och ändra åtminstone:
+
+- `ADMIN_PASSWORD`: lösenordet för root-admin (`ADMIN_EMAIL`), som behövs om du slår på inloggning.
+- `DB_PORT`, `BACKEND_PORT` och `FRONTEND_PORT`: bara om 5432, 8000 eller 3000 redan används på datorn.
+
+Med Python installerat kan skriptet hitta lediga portar och skriva dem till `.env`:
+
+```bash
+python .claude/scripts/stack.py ports          # visar om portarna är lediga
+python .claude/scripts/stack.py ports --write  # skriver förslag till .env
+```
+
+### 5. Bygg och starta
+
+```bash
+docker compose up --build -d
+```
+
+Första gången hämtas images och beroenden, vilket tar några minuter. Senare starter går snabbt.
+
+### 6. Kontrollera att allt kör
+
+```bash
+docker compose ps                          # db ska vara "healthy", backend och frontend "Up"
+curl http://localhost:8000/api/health      # ska svara {"status":"ok"}
+```
+
+Eller vänta automatiskt (upp till 2 minuter) och skriv ut adresserna:
+
+```bash
+python .claude/scripts/stack.py wait && python .claude/scripts/stack.py urls
+```
+
+### 7. Öppna appen
+
+- Frontend: http://localhost:3000
+- Swagger: http://localhost:8000/docs
+
+Har du ändrat portarna i `.env` gäller dina portar i stället.
+
+### 8. Ladda exempeldata (valfritt)
+
+```bash
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -q' < code/settings/seed.sql
+```
+
+Skriptet kan köras flera gånger utan att skapa dubbletter.
+
+### 9. Slå på inloggning (valfritt)
+
+1. Öppna fliken **Config** på http://localhost:3000.
+2. Kryssa i **Login and sessions**, och **User management** om du vill att admins ska kunna hantera användare. Spara.
+3. Logga in med `ADMIN_EMAIL` och `ADMIN_PASSWORD` från `.env`.
+
+Se [Inloggning och användare](#inloggning-och-användare).
+
+### 10. Kör testerna
+
+```bash
+python .claude/scripts/stack.py test       # i en container mot stackens databas, som i CI
+```
+
+Lokalt i stället: se [Tester](#tester).
+
+### 11. Stoppa
+
+```bash
+docker compose down        # databasen finns kvar till nästa start
+docker compose down -v     # raderar också databasen
+```
+
+### Om något går fel
+
+| Problem | Åtgärd |
+|---|---|
+| `port is already allocated` | Byt port i `.env` (steg 4) och kör `docker compose up -d` igen |
+| `backend` startar om hela tiden | `docker compose logs backend` visar felet, oftast att databasen inte nås |
+| Frontend visar `Backend: unreachable` | Kontrollera `curl http://localhost:8000/api/health` och `docker compose logs frontend` |
+| Bygget avbryts med `TLS handshake timeout` eller `failed to fetch` | Nätverksfel mot Docker Hub. Försök igen, eller hämta images en i taget med `docker pull` (`pgvector/pgvector:pg17`, `python:3.14-slim`, `node:24-alpine`, `nginx:alpine`) |
+| Du har ändrat `EMBEDDING_DIM` eller databaslösenordet | Databasen måste skapas om: `docker compose down -v` och sedan `docker compose up --build -d` |
+| Du vet inte vad som är fel | `python .claude/scripts/stack.py diagnose` samlar status, portar, hälsokontroller och loggar |
+
+### Staging och produktion
+
+1. Kopiera `.env.production.example` till `.env` på servern och byt alla värden som börjar med `replace-me`. För staging sätter du `APP_ENV=staging`.
+2. Ta bort portmappningen för `db` i `docker-compose.yml`, så att databasen inte kan nås utifrån.
+3. Bygg och starta med `docker compose up --build -d`.
+4. Kontrollera att `APP_ENV` är rätt: `curl http://localhost:8000/api/config` ska visa `"editable": false`.
+
+**Viktigt:** utan `APP_ENV` blir värdet `local`, och då kan vem som helst slå av inloggningen via config-sidan.
+
+### Med Claude Code
+
+Steg 4–7 och 10 görs med skills: `/stack up` startar och väntar, `/seed` laddar exempeldata, `/stack-test` kör testerna och `/diagnose` felsöker. Se [Claude Code-skills för stacken](#claude-code-skills-för-stacken).
+
 ## Containrarna
 
 | Tjänst | Image / bygge | Port (värd → container) | Ansvar |
