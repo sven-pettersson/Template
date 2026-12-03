@@ -28,6 +28,7 @@ services:
       SESSION_TTL_MINUTES: ${SESSION_TTL_MINUTES:-60}
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      PDF_MAX_MB: ${PDF_MAX_MB:-10}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     depends_on:

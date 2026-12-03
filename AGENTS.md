@@ -4,7 +4,7 @@
 En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend med Swagger och PostgreSQL med pgvector, allt i Docker Compose. Se `readme.md` för beskrivning av containrarna.
 
 ## Teknik
-- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector (`code/backend/requirements.txt`)
+- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector, pypdf och python-multipart för PDF-uppladdning (`code/backend/requirements.txt`)
 - Frontend: React 19 + Vite, serveras av nginx (`code/frontend/package.json`)
 - Databas: PostgreSQL 17 med pgvector (`pgvector/pgvector:pg17`)
 - Tester: pytest (konfiguration i `pyproject.toml`, testberoenden i `code/backend/requirements-dev.txt`)
@@ -12,6 +12,8 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 ## Struktur
 - `docker-compose.yml`, `.env.example` – tjänsterna `db`, `backend`, `frontend` och deras inställningar
 - `code/backend/` – FastAPI-appen (`app/`), Dockerfile och requirements. Inloggning: `settings.py` (env), `features.py` (växlar), `security.py` (hashning, tokens), `auth.py` (Bearer-dependencies)
+- Textrensning: använd `normalize_text` (flerradig text) och `normalize_line` (titlar, etiketter) i `app/textclean.py` för all text från externa källor. Skriv ingen egen rensning.
+- Dokument: `extractors.py` gör om en fil till dokument och sektioner (`documents`, `document_sections`). En ny filtyp läggs till i `EXTRACTORS` där, och lagringen är generisk.
 - `code/frontend/` – React-appen (`src/`), Dockerfile och `nginx.conf`
 - `code/tests/` – tester (pytest hittar modulerna i `libs/`, `settings/` och `backend/` via `pyproject.toml`)
 - `.claude/` – projektets Claude Code-skills och `scripts/stack.py`
