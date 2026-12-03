@@ -7,7 +7,7 @@ from app.settings import get_settings
 
 def test_defaults(monkeypatch):
     for name in ("APP_ENV", "AUTH_ENABLED", "USER_MANAGEMENT_ENABLED", "SESSION_TTL_MINUTES",
-                 "ADMIN_EMAIL", "ADMIN_PASSWORD"):
+                 "ADMIN_EMAIL", "ADMIN_PASSWORD", "PDF_MAX_MB"):
         monkeypatch.delenv(name, raising=False)
     settings = get_settings()
     assert settings.app_env == "local"
@@ -17,6 +17,7 @@ def test_defaults(monkeypatch):
     assert settings.session_ttl_minutes == 60
     assert settings.admin_email == "admin@example.com"
     assert settings.admin_password == ""
+    assert settings.pdf_max_mb == 10
 
 
 @pytest.mark.parametrize(
