@@ -34,6 +34,7 @@ class Settings:
     session_ttl_minutes: int
     admin_email: str
     admin_password: str
+    pdf_max_mb: int
 
     @property
     def config_editable(self) -> bool:
@@ -49,4 +50,5 @@ def get_settings() -> Settings:
         session_ttl_minutes=env_int("SESSION_TTL_MINUTES", 60),
         admin_email=os.getenv("ADMIN_EMAIL", "admin@example.com").strip().lower(),
         admin_password=os.getenv("ADMIN_PASSWORD", ""),
+        pdf_max_mb=env_int("PDF_MAX_MB", 10),
     )

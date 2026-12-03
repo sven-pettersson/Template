@@ -274,9 +274,15 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   | POST | `/api/auth/logout` | Avsluta sessionen |
   | GET | `/api/auth/me` | Den inloggade användaren |
   | GET, POST | `/api/users` | Lista och skapa användare (admin) |
+  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner. 409 om samma fil redan finns |
+  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner |
+  | GET, DELETE | `/api/documents/{id}` | Ett dokument med sektioner, respektive radera det |
+  | POST | `/api/pdf/extract` | Ladda upp en PDF (`file`) och få texten per sida. Inget sparas. 413 om filen är större än `PDF_MAX_MB`, 415 om den inte är en PDF, 422 om den är krypterad eller trasig |
   | DELETE | `/api/users/{id}` | Ta bort en användare (admin). Root-admin och den egna användaren kan inte tas bort |
 
-  Items-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
+  Items- och PDF-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
+
+  Exempel: `curl -F file=@dokument.pdf http://localhost:8000/api/documents`, eller `.../api/pdf/extract` för att bara se texten utan att spara.
 
 - Beroenden finns i `requirements.txt`. Testberoenden finns i `requirements-dev.txt`.
 
@@ -290,6 +296,19 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   - Byter du längd på en befintlig databas måste tabellen skapas om, till exempel med `docker compose down -v`.
 - Vektorer med fel längd och nollvektorer avvisas med 422. Cosinusavstånd är inte definierat för en nollvektor.
 - Exempel i Swagger: skapa items med `"embedding": [1, 0.1, 0]` och `[0, 1, 0]`. Sök sedan med `{"embedding": [1, 0, 0]}`.
+
+## Dokument
+
+Uppladdade filer sparas generiskt, alltså inte knutet till PDF, så att samma struktur fungerar för fler källtyper och för nästa steg med chunkning och embeddings.
+
+| Tabell | Innehåll |
+|---|---|
+| `documents` | Ett rad per källa: `source_type` (`pdf`, `text` eller `markdown`), `title`, `filename`, `mime_type`, `size_bytes`, `sha256` (unik, så att samma fil inte sparas två gånger), `metadata` (JSONB, till exempel `page_count` och `author`), `created_by` och `created_at` |
+| `document_sections` | Källans naturliga delar i ordning: `position`, `kind` (`page` för PDF, `body` för text), `label` (till exempel "Page 3"), `text`, `metadata` (JSONB, till exempel `{"page": 3}`) och `char_count` |
+
+- **Ny filtyp:** lägg till en detektor och en extraktor i `EXTRACTORS` i `code/backend/app/extractors.py`. Databasen och API:t ändras inte.
+- **Nästa steg:** tabellen `document_chunks` (text och `embedding vector`) byggs från sektionerna. Varje chunk kan då spåras till dokument och sida, vilket ger källhänvisningar när texten används i promptar.
+- Frontend har fliken **Documents** för att ladda upp, visa och ta bort dokument.
 
 ## Miljövariabler
 
@@ -309,6 +328,7 @@ Läses från `.env` i roten (se `.env.example`). Alla har standardvärden.
 | `USER_MANAGEMENT_ENABLED` | `false` | Användarhantering. Kräver inloggning |
 | `SESSION_TTL_MINUTES` | `60` | Hur länge en token gäller |
 | `ADMIN_EMAIL` | `admin@example.com` | Root-admin, skapas eller uppdateras när backend startar |
+| `PDF_MAX_MB` | `10` | Största PDF som `/api/pdf/extract` tar emot. nginx släpper igenom högst 20 MB |
 | `ADMIN_PASSWORD` | tomt | Root-admins lösenord. Tomt betyder att ingen root-admin skapas |
 
 Backend läser `DATABASE_URL`, som Compose bygger ihop från variablerna ovan.

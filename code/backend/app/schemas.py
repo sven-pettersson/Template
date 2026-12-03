@@ -110,3 +110,49 @@ class ConfigUpdate(BaseModel):
         if self.user_management_enabled and not self.auth_enabled:
             raise ValueError("user management requires login to be enabled")
         return self
+
+
+# ---------- pdf ----------
+
+
+class PdfTextRead(BaseModel):
+    filename: str
+    page_count: int
+    pages: list[str] = Field(description="Text per page; empty for pages without a text layer")
+    text: str = Field(description="All pages joined with a blank line")
+    has_text: bool = Field(description="False when no page has text, e.g. a scanned PDF")
+
+
+# ---------- documents ----------
+
+
+class SectionRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    position: int
+    kind: str
+    label: str | None
+    text: str
+    metadata: dict = Field(validation_alias="meta")
+    char_count: int
+
+
+class DocumentSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source_type: str
+    title: str
+    filename: str | None
+    mime_type: str
+    size_bytes: int
+    sha256: str
+    metadata: dict = Field(validation_alias="meta")
+    created_by: int | None
+    created_at: datetime
+    section_count: int = 0
+
+
+class DocumentRead(DocumentSummary):
+    sections: list[SectionRead]

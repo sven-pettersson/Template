@@ -23,6 +23,7 @@ FEATURE_ENV = (
     "SESSION_TTL_MINUTES",
     "ADMIN_EMAIL",
     "ADMIN_PASSWORD",
+    "PDF_MAX_MB",
 )
 
 
@@ -50,6 +51,8 @@ def db_session():
 
     transaction = connection.begin()
     session = Session(bind=connection, join_transaction_mode="create_savepoint")
+    session.execute(text("DELETE FROM document_sections"))
+    session.execute(text("DELETE FROM documents"))
     session.execute(text("DELETE FROM sessions"))
     session.execute(text("DELETE FROM users"))
     session.execute(text("DELETE FROM app_settings"))

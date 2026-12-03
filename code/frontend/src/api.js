@@ -17,12 +17,14 @@ async function request(method, path, body) {
   const headers = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const isForm = body instanceof FormData;
+  // For FormData the browser sets multipart/form-data with the boundary itself.
+  if (body !== undefined && !isForm) headers["Content-Type"] = "application/json";
 
   const res = await fetch(path, {
     method,
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
   });
   if (res.status === 401 && token) setToken(null); // expired or logged out
   if (!res.ok) {
@@ -42,3 +44,4 @@ export const getJson = (path) => request("GET", path);
 export const postJson = (path, body) => request("POST", path, body);
 export const putJson = (path, body) => request("PUT", path, body);
 export const deleteJson = (path) => request("DELETE", path);
+export const postForm = (path, formData) => request("POST", path, formData);

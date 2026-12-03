@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getJson, getToken, postJson, setToken } from "./api.js";
 import Config from "./components/Config.jsx";
+import Documents from "./components/Documents.jsx";
 import Items from "./components/Items.jsx";
 import Login from "./components/Login.jsx";
 import Users from "./components/Users.jsx";
@@ -45,6 +46,7 @@ export default function App() {
   const tabs = [
     { id: "login", label: "Log in", show: loginRequired },
     { id: "items", label: "Items", show: !loginRequired },
+    { id: "documents", label: "Documents", show: !loginRequired },
     { id: "users", label: "Users", show: config?.user_management_enabled && me?.is_admin },
     { id: "config", label: "Config", show: config?.editable },
   ].filter((t) => t.show);
@@ -79,6 +81,7 @@ export default function App() {
       {current === "login" && <Login />}
       {/* One component per resource. /new-resource adds more here. */}
       {current === "items" && <Items />}
+      {current === "documents" && <Documents />}
       {current === "users" && <Users me={me} />}
       {current === "config" && <Config key={JSON.stringify(config)} config={config} onSaved={setConfig} />}
     </main>
