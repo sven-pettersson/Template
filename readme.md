@@ -143,16 +143,92 @@ docker compose down -v     # raderar också databasen
 
 ### Staging och produktion
 
-1. Kopiera `.env.production.example` till `.env` på servern och byt alla värden som börjar med `replace-me`. För staging sätter du `APP_ENV=staging`.
-2. Ta bort portmappningen för `db` i `docker-compose.yml`, så att databasen inte kan nås utifrån.
-3. Bygg och starta med `docker compose up --build -d`.
-4. Kontrollera att `APP_ENV` är rätt: `curl http://localhost:8000/api/config` ska visa `"editable": false`.
+Deploy till en extern server, till exempel Hetzner, GCP eller AWS, görs med GitHub Actions och `deploy/`. Hela flödet, från att skapa servern till rollback, beskrivs i **[deploy/README.md](deploy/README.md)**.
 
-**Viktigt:** utan `APP_ENV` blir värdet `local`, och då kan vem som helst slå av inloggningen via config-sidan.
+Kortfattat:
+- en merge till `staging` deployar staging
+- en tagg `vX.Y.Z` deployar produktion
+- *Run workflow*, eller `/deploy`, deployar manuellt eller gör en rollback
 
 ### Med Claude Code
 
 Steg 4–7 och 10 görs med skills: `/stack up` startar och väntar, `/seed` laddar exempeldata, `/stack-test` kör testerna och `/diagnose` felsöker. Se [Claude Code-skills för stacken](#claude-code-skills-för-stacken).
+
+## Använda mallen för ett nytt projekt
+
+Så här startar du ett eget projekt från mallen. I exemplen heter projektet `my-app`, och visningsnamnet är `My App`. Med Claude Code gör `/new-project my-app` steg 1–5 automatiskt.
+
+### 1. Kopiera utan git-historik
+
+Kör från mallens rot:
+
+```bash
+mkdir ../my-app
+git archive --format=tar main | tar -x -C ../my-app
+cd ../my-app
+```
+
+`git archive` tar bara med spårade filer. `.git`, `.env`, `node_modules/` och `backups/` blir alltså kvar i mallen. Byt `main` mot `test` om du vill ha det senaste som inte är släppt.
+
+### 2. Städa bort mallens historik
+
+```bash
+find ai/journal ai/reviews ai/prompts -type f ! -name .gitkeep -delete
+: > ai/diagrams/diagrams.md
+```
+
+### 3. Byt namn
+
+| Fil | Ändra | Till |
+|---|---|---|
+| `docker-compose.yml` | `name: template` | `name: my-app`. Styr namnen på containrar, nätverk och volymer, så att projektet inte krockar med mallen |
+| `readme.md`, `AGENTS.md` | första rubriken | `# My App` och en egen beskrivning |
+| `code/backend/app/main.py` | `title="Template API"` | `title="My App API"` |
+| `code/frontend/package.json`, `package-lock.json` (två ställen) | `"name": "template-frontend"` | `"name": "my-app-frontend"` |
+| `code/frontend/index.html`, `src/App.jsx` | `Template` i `<title>` och `<h1>` | `My App` |
+
+Leta efter det som blivit kvar:
+
+```bash
+grep -rn -i template . --exclude-dir=node_modules --exclude-dir=.claude --exclude-dir=.git | grep -v '^./readme.md'
+```
+
+När allt är bytt ger kommandot inga träffar. `readme.md` är undantagen, eftersom den nämner mallen i det här avsnittet och i `git clone`-exemplet. Skriv om eller ta bort de delarna när du gör readme till ditt projekts egen.
+
+### 4. `.env` och portar
+
+```bash
+cp .env.example .env                           # byt sedan ADMIN_PASSWORD
+python .claude/scripts/stack.py ports --write  # väljer lediga portar om mallen redan kör
+```
+
+### 5. Git och grenar
+
+```bash
+git init -b main
+git add -A
+git commit -m "Initial commit from Template"
+git branch test
+git branch staging
+gh repo create my-app --private --source . --push   # valfritt: repo på GitHub
+git push -u origin test staging
+```
+
+Sedan arbetar du enligt [Arbetsflöde med git](#arbetsflöde-med-git), där all ny kod går via `feature/<namn>` → `test` → `staging` → `main`.
+
+### 6. Starta och bygg vidare
+
+- Starta stacken med steg 5–7 i [Kom igång steg för steg](#kom-igång-steg-för-steg).
+- Lägg till egna tabeller och endpoints enligt [Bygga vidare](#bygga-vidare), eller med `/new-resource <namn>`.
+- `items` är ett exempel. Behåll den som mönster eller ta bort den när du har egna resurser.
+
+### Vad följer med?
+
+| Del | Följer med i kopian? |
+|---|---|
+| Koden, Docker-filerna, testerna, `deploy/` och workflows (`.github/workflows/`) | Ja |
+| Projektets skills i `.claude/skills/` (`/stack`, `/db`, `/seed` med flera) och `stack.py` | Ja |
+| `/new-project`, `/branch`, `/pr`, `/promote`, `/journal`, `/check-result` och hookarna `branch_guard`, `commit_gate` och journalen | Nej. De ligger globalt i `~/.claude/` på datorn där mallen skapades. Utan dem gäller de manuella kommandona i [Arbetsflöde med git](#arbetsflöde-med-git) |
 
 ## Containrarna
 
@@ -198,9 +274,15 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   | POST | `/api/auth/logout` | Avsluta sessionen |
   | GET | `/api/auth/me` | Den inloggade användaren |
   | GET, POST | `/api/users` | Lista och skapa användare (admin) |
+  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner. 409 om samma fil redan finns |
+  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner |
+  | GET, DELETE | `/api/documents/{id}` | Ett dokument med sektioner, respektive radera det |
+  | POST | `/api/pdf/extract` | Ladda upp en PDF (`file`) och få texten per sida. Inget sparas. 413 om filen är större än `PDF_MAX_MB`, 415 om den inte är en PDF, 422 om den är krypterad eller trasig |
   | DELETE | `/api/users/{id}` | Ta bort en användare (admin). Root-admin och den egna användaren kan inte tas bort |
 
-  Items-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
+  Items- och PDF-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
+
+  Exempel: `curl -F file=@dokument.pdf http://localhost:8000/api/documents`, eller `.../api/pdf/extract` för att bara se texten utan att spara.
 
 - Beroenden finns i `requirements.txt`. Testberoenden finns i `requirements-dev.txt`.
 
@@ -214,6 +296,19 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   - Byter du längd på en befintlig databas måste tabellen skapas om, till exempel med `docker compose down -v`.
 - Vektorer med fel längd och nollvektorer avvisas med 422. Cosinusavstånd är inte definierat för en nollvektor.
 - Exempel i Swagger: skapa items med `"embedding": [1, 0.1, 0]` och `[0, 1, 0]`. Sök sedan med `{"embedding": [1, 0, 0]}`.
+
+## Dokument
+
+Uppladdade filer sparas generiskt, alltså inte knutet till PDF, så att samma struktur fungerar för fler källtyper och för nästa steg med chunkning och embeddings.
+
+| Tabell | Innehåll |
+|---|---|
+| `documents` | Ett rad per källa: `source_type` (`pdf`, `text` eller `markdown`), `title`, `filename`, `mime_type`, `size_bytes`, `sha256` (unik, så att samma fil inte sparas två gånger), `metadata` (JSONB, till exempel `page_count` och `author`), `created_by` och `created_at` |
+| `document_sections` | Källans naturliga delar i ordning: `position`, `kind` (`page` för PDF, `body` för text), `label` (till exempel "Page 3"), `text`, `metadata` (JSONB, till exempel `{"page": 3}`) och `char_count` |
+
+- **Ny filtyp:** lägg till en detektor och en extraktor i `EXTRACTORS` i `code/backend/app/extractors.py`. Databasen och API:t ändras inte.
+- **Nästa steg:** tabellen `document_chunks` (text och `embedding vector`) byggs från sektionerna. Varje chunk kan då spåras till dokument och sida, vilket ger källhänvisningar när texten används i promptar.
+- Frontend har fliken **Documents** för att ladda upp, visa och ta bort dokument.
 
 ## Miljövariabler
 
@@ -233,6 +328,7 @@ Läses från `.env` i roten (se `.env.example`). Alla har standardvärden.
 | `USER_MANAGEMENT_ENABLED` | `false` | Användarhantering. Kräver inloggning |
 | `SESSION_TTL_MINUTES` | `60` | Hur länge en token gäller |
 | `ADMIN_EMAIL` | `admin@example.com` | Root-admin, skapas eller uppdateras när backend startar |
+| `PDF_MAX_MB` | `10` | Största PDF som `/api/pdf/extract` tar emot. nginx släpper igenom högst 20 MB |
 | `ADMIN_PASSWORD` | tomt | Root-admins lösenord. Tomt betyder att ingen root-admin skapas |
 
 Backend läser `DATABASE_URL`, som Compose bygger ihop från variablerna ovan.
@@ -267,14 +363,14 @@ I Swagger loggar du in med `/api/auth/login`, klickar på **Authorize** och klis
 ├── .env.example
 ├── pyproject.toml            # pytest-konfiguration
 ├── .claude/                  # Projektets Claude Code-skills och stack.py
+├── deploy/                   # Produktionscompose, Caddy, deploy- och serverskript (se deploy/README.md)
 ├── code/
 │   ├── backend/              # FastAPI (Dockerfile, requirements*.txt, app/ med routers/)
 │   ├── frontend/             # React + Vite + nginx (Dockerfile, nginx.conf, src/ med components/)
-│   ├── src/                  # Fristående exempelkod (kvittoräknare)
 │   ├── libs/  settings/      # Delade hjälpbibliotek, inställningar och seed.sql
 │   └── tests/                # pytest-tester
 ├── ai/                       # Journal, granskningar, prompter och diagram
-└── .github/workflows/ci.yml  # CI: pytest med pgvector-databas
+└── .github/workflows/        # ci.yml: pytest med pgvector-databas, deploy.yml: bygg och deploya
 ```
 
 ## Tester
@@ -316,9 +412,10 @@ Projektets egna skills ligger i `.claude/skills/` och följer med när mallen ko
 | `/db-snapshot save\|restore\|list` | `pg_dump`/`pg_restore` till `backups/` (gitignorerad) |
 | `/db-reset` | Raderar databasvolymen, startar om och seedar. Frågar först |
 | `/new-resource <namn>` | Ny tabell med API-router, tester och React-komponent enligt mönstret för `items` |
+| `/deploy staging\|production [tagg]` | Startar Deploy-workflowen i GitHub Actions och följer den. Produktion kräver ett uttryckligt ja |
 
 Globalt i `~/.claude/` (inte i repot) finns också:
-- **`/new-project <namn>`:** skapar ett nytt projekt från mallen, med nytt namn, lediga portar och git med `main`, `test` och `staging`.
+- **`/new-project <namn>`:** skapar ett nytt projekt från mallen, med nytt namn, lediga portar och git med `main`, `test` och `staging`. Se [Använda mallen för ett nytt projekt](#använda-mallen-för-ett-nytt-projekt) för samma steg för hand.
 - **Hooken `docker_guard`:**
   - ber om bekräftelse för `down -v`, `volume rm/prune`, `system prune`, `DROP`/`TRUNCATE`, `dropdb` och `pg_restore --clean`
   - stoppar `docker stop/rm/kill` på containrar som hör till andra compose-projekt

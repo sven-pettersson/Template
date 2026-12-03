@@ -1,10 +1,10 @@
 # Template
 
 ## Om projektet
-En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend med Swagger och PostgreSQL med pgvector, allt i Docker Compose. Kvittoräknaren i `code/src/` finns kvar som fristående exempelkod. Se `readme.md` för beskrivning av containrarna.
+En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend med Swagger och PostgreSQL med pgvector, allt i Docker Compose. Se `readme.md` för beskrivning av containrarna.
 
 ## Teknik
-- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector (`code/backend/requirements.txt`)
+- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector, pypdf och python-multipart för PDF-uppladdning (`code/backend/requirements.txt`)
 - Frontend: React 19 + Vite, serveras av nginx (`code/frontend/package.json`)
 - Databas: PostgreSQL 17 med pgvector (`pgvector/pgvector:pg17`)
 - Tester: pytest (konfiguration i `pyproject.toml`, testberoenden i `code/backend/requirements-dev.txt`)
@@ -12,12 +12,14 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 ## Struktur
 - `docker-compose.yml`, `.env.example` – tjänsterna `db`, `backend`, `frontend` och deras inställningar
 - `code/backend/` – FastAPI-appen (`app/`), Dockerfile och requirements. Inloggning: `settings.py` (env), `features.py` (växlar), `security.py` (hashning, tokens), `auth.py` (Bearer-dependencies)
+- Textrensning: använd `normalize_text` (flerradig text) och `normalize_line` (titlar, etiketter) i `app/textclean.py` för all text från externa källor. Skriv ingen egen rensning.
+- Dokument: `extractors.py` gör om en fil till dokument och sektioner (`documents`, `document_sections`). En ny filtyp läggs till i `EXTRACTORS` där, och lagringen är generisk.
 - `code/frontend/` – React-appen (`src/`), Dockerfile och `nginx.conf`
-- `code/src/` – fristående programkod (kvittoräknaren)
-- `code/tests/` – tester (pytest hittar modulerna i `src/`, `libs/`, `settings/` och `backend/` via `pyproject.toml`)
+- `code/tests/` – tester (pytest hittar modulerna i `libs/`, `settings/` och `backend/` via `pyproject.toml`)
 - `.claude/` – projektets Claude Code-skills och `scripts/stack.py`
+- `deploy/` – deploy till extern server: `docker-compose.prod.yml`, `Caddyfile`, `deploy.sh`, `server-setup.sh` (se `deploy/README.md`). Workflow: `.github/workflows/deploy.yml`
 - `code/libs/` – egna hjälpbibliotek som delas mellan moduler
-- `code/settings/` – programinställningar (t.ex. momssatser)
+- `code/settings/` – programinställningar och data (t.ex. `seed.sql`)
 - `ai/` – AI-material: `journal/`, `reviews/`, `prompts/`, `diagrams/` (se `ai/README.md`)
 - Lägg ny kod och nya tester i rätt katalog ovan, aldrig i projektroten.
 
@@ -47,10 +49,11 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 - CI (`.github/workflows/ci.yml`) kör pytest på PR:er och kräver en `ai/reviews/check-result-*.md` när `code/` ändras i PR:er mot `test`.
 
 ## Skills för stacken
-- Projektets skills finns i `.claude/skills/`: `/stack`, `/stack-test`, `/diagnose`, `/db`, `/seed`, `/db-snapshot`, `/db-reset` och `/new-resource`. Hjälpskriptet är `.claude/scripts/stack.py`. Se tabellen i readme.md.
+- Projektets skills finns i `.claude/skills/`: `/stack`, `/stack-test`, `/diagnose`, `/db`, `/seed`, `/db-snapshot`, `/db-reset`, `/new-resource` och `/deploy`. Hjälpskriptet är `.claude/scripts/stack.py`. Se tabellen i readme.md.
 - Använd `/db` i läsläge för att titta i databasen. Skriv bara med `/db --write` efter mitt godkännande.
 - Nya resurser följer mönstret för `items`: modell, scheman, `app/routers/<namn>.py`, tester och `src/components/<Namn>.jsx`. Inkludera routern med `dependencies=[Depends(require_login)]` så att den skyddas när inloggning är på.
 - Testfixturerna finns i `code/tests/api_fixtures.py` (laddas av `conftest.py` när backendberoendena finns).
+- Deploya aldrig till production utan mitt uttryckliga godkännande. Kör aldrig ssh/scp mot servrarna, utan deploya via `/deploy` (GitHub Actions).
 - Stoppa eller ta aldrig bort containrar från andra compose-projekt. Hooken docker_guard stoppar det.
 
 ## Kommandon
@@ -59,4 +62,3 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 - Portar upptagna: sätt `DB_PORT`, `BACKEND_PORT` och `FRONTEND_PORT` i `.env`
 - Frontend med hot reload: `cd code/frontend && npm install && npm run dev`
 - Kör tester: `pip install -r code/backend/requirements-dev.txt`, `docker compose up -d db`, `pytest` (databastester hoppas över utan databas)
-- Kör kvittoräknaren: `python code/src/raknare.py`
