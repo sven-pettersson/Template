@@ -1,0 +1,9 @@
+# DOMAIN comes from .env on the server.
+#   app.example.com -> HTTPS with an automatic Let's Encrypt certificate
+#   :80             -> plain HTTP (TLS handled by a load balancer or Cloudflare)
+# The frontend's nginx forwards /api, /docs, /redoc and /openapi.json to the backend.
+
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy frontend:80
+}
