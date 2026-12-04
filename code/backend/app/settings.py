@@ -52,3 +52,65 @@ def get_settings() -> Settings:
         admin_password=os.getenv("ADMIN_PASSWORD", ""),
         pdf_max_mb=env_int("PDF_MAX_MB", 10),
     )
+
+
+# ---------- AI ----------
+# Each AI target (e.g. "external", "local") is a provider type + model + optional
+# URL/key. Switching provider is a settings change only. See docs/ai.md.
+
+AI_PROVIDER_TYPES = ("anthropic", "openai_compatible", "ollama")
+GPU_MODES = ("auto", "on", "off")
+
+
+@dataclass(frozen=True)
+class AITargetSettings:
+    name: str
+    provider: str
+    model: str
+    base_url: str = ""
+    api_key: str = ""
+    embed_model: str = ""
+    gpu: str = "auto"
+
+
+@dataclass(frozen=True)
+class AISettings:
+    targets: dict[str, AITargetSettings]
+    default_target: str
+    embed_target: str
+    timeout_seconds: int
+
+
+_AI_DEFAULTS = {
+    "external": {"provider": "anthropic", "model": "claude-opus-5-5"},
+    "local": {"provider": "ollama", "model": "llama3.2", "embed_model": "nomic-embed-text"},
+}
+
+
+def _target_env(name: str, field: str, default: str = "") -> str:
+    return os.getenv(f"AI_{name.upper()}_{field}", default).strip()
+
+
+def get_ai_settings() -> AISettings:
+    names = [n.strip().lower() for n in os.getenv("AI_TARGETS", "external,local").split(",") if n.strip()]
+    targets = {}
+    for name in names:
+        defaults = _AI_DEFAULTS.get(name, {})
+        gpu = _target_env(name, "GPU", "auto").lower() or "auto"
+        targets[name] = AITargetSettings(
+            name=name,
+            provider=_target_env(name, "PROVIDER", defaults.get("provider", "")).lower(),
+            model=_target_env(name, "MODEL", defaults.get("model", "")),
+            base_url=_target_env(name, "BASE_URL").rstrip("/"),
+            api_key=_target_env(name, "API_KEY"),
+            embed_model=_target_env(name, "EMBED_MODEL", defaults.get("embed_model", "")),
+            gpu=gpu if gpu in GPU_MODES else "auto",
+        )
+    default_target = os.getenv("AI_DEFAULT_TARGET", "external").strip().lower() or "external"
+    embed_target = os.getenv("AI_EMBED_TARGET", "local").strip().lower() or "local"
+    return AISettings(
+        targets=targets,
+        default_target=default_target,
+        embed_target=embed_target,
+        timeout_seconds=env_int("AI_TIMEOUT_SECONDS", 120),
+    )

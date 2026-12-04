@@ -1,6 +1,7 @@
 """Request and response models used by the API (and shown in Swagger)."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -156,3 +157,58 @@ class DocumentSummary(BaseModel):
 
 class DocumentRead(DocumentSummary):
     sections: list[SectionRead]
+
+
+# ---------- AI ----------
+
+MAX_AI_CHARS = 200_000
+
+
+class AIChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+class AIChatRequest(BaseModel):
+    """Either `prompt` (one user message) or `messages` (a conversation)."""
+
+    prompt: str | None = Field(default=None, min_length=1, examples=["Summarize RAG in one sentence."])
+    messages: list[AIChatMessage] | None = Field(default=None, min_length=1, max_length=100)
+    system: str | None = None
+    target: str | None = Field(default=None, description="external, local, ... (default: AI_DEFAULT_TARGET)")
+    model: str | None = Field(default=None, max_length=200, description="Default: AI_<TARGET>_MODEL")
+    gpu: Literal["auto", "on", "off"] | None = Field(default=None, description="Local models only")
+    max_tokens: int = Field(default=16000, ge=1, le=32000)
+
+    @model_validator(mode="after")
+    def _prompt_or_messages(self):
+        if (self.prompt is None) == (self.messages is None):
+            raise ValueError("give exactly one of prompt or messages")
+        total = len(self.prompt or "") + len(self.system or "") + sum(len(m.content) for m in self.messages or [])
+        if total > MAX_AI_CHARS:
+            raise ValueError(f"the request is longer than {MAX_AI_CHARS} characters")
+        return self
+
+
+class AIChatResponse(BaseModel):
+    text: str
+    target: str
+    provider: str
+    model: str
+    stop_reason: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+class AITargetRead(BaseModel):
+    name: str
+    provider: str
+    model: str
+    embed_model: str | None
+    configured: bool
+    missing: list[str]
+    capabilities: list[str]
+    runs_locally: bool
+    gpu: str | None
+    default: bool
+    embed_default: bool
