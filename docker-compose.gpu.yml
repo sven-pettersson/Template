@@ -1,0 +1,20 @@
+# Give the optional Ollama container access to an NVIDIA GPU.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml --profile local-ai up -d
+#
+# Requires an NVIDIA driver, and Docker Desktop with WSL 2 on Windows or the
+# NVIDIA Container Toolkit on Linux. Check with:
+#   docker compose exec ollama nvidia-smi
+#   docker compose exec ollama ollama ps      (PROCESSOR column: GPU or CPU)
+# Whether a call uses the GPU is set with AI_LOCAL_GPU (auto|on|off) and per
+# call with "gpu". See docs/ai.md.
+
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

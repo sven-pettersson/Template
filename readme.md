@@ -278,6 +278,8 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner |
   | GET, DELETE | `/api/documents/{id}` | Ett dokument med sektioner, respektive radera det |
   | POST | `/api/pdf/extract` | Ladda upp en PDF (`file`) och få texten per sida. Inget sparas. 413 om filen är större än `PDF_MAX_MB`, 415 om den inte är en PDF, 422 om den är krypterad eller trasig |
+  | GET | `/api/ai/targets` | Konfigurerade AI-targets (utan nycklar). Se [docs/ai.md](docs/ai.md) |
+  | POST | `/api/ai/chat` | Anropa AI med valfritt `target`, `model` och `gpu` per anrop |
   | DELETE | `/api/users/{id}` | Ta bort en användare (admin). Root-admin och den egna användaren kan inte tas bort |
 
   Items- och PDF-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
@@ -309,6 +311,17 @@ Uppladdade filer sparas generiskt, alltså inte knutet till PDF, så att samma s
 - **Ny filtyp:** lägg till en detektor och en extraktor i `EXTRACTORS` i `code/backend/app/extractors.py`. Databasen och API:t ändras inte.
 - **Nästa steg:** tabellen `document_chunks` (text och `embedding vector`) byggs från sektionerna. Varje chunk kan då spåras till dokument och sida, vilket ger källhänvisningar när texten används i promptar.
 - Frontend har fliken **Documents** för att ladda upp, visa och ta bort dokument.
+
+## AI
+
+Backend kan anropa både externa AI-tjänster (Claude, OpenAI-kompatibla tjänster) och lokala modeller (Ollama, AnythingLLM) genom ett gemensamt gränssnitt.
+
+- Leverantör, modell och GPU-användning ställs in med `AI_*` i `.env`. Att byta leverantör kräver ingen kodändring.
+- Varje anrop kan välja `target` (till exempel `external` eller `local`), `model` och `gpu`.
+- `POST /api/ai/chat` och `GET /api/ai/targets`, och fliken **AI** i frontend.
+- `embed()` finns förberedd för RAG.
+
+Allt om inställningar, exempel per leverantör, styrning per anrop och grafikkort finns i **[docs/ai.md](docs/ai.md)**.
 
 ## Miljövariabler
 
@@ -363,6 +376,7 @@ I Swagger loggar du in med `/api/auth/login`, klickar på **Authorize** och klis
 ├── .env.example
 ├── pyproject.toml            # pytest-konfiguration
 ├── .claude/                  # Projektets Claude Code-skills och stack.py
+├── docs/                     # ai.md: AI-koppling, inställningar och GPU
 ├── deploy/                   # Produktionscompose, Caddy, deploy- och serverskript (se deploy/README.md)
 ├── code/
 │   ├── backend/              # FastAPI (Dockerfile, requirements*.txt, app/ med routers/)

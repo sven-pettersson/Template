@@ -28,6 +28,12 @@ services:
       retries: 10
 
   backend:
+    # AI_* settings (targets, provider, model, keys) come from .env. See docs/ai.md.
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     image: ${REGISTRY:?set by deploy.sh}/${IMAGE_NAME:?set by deploy.sh}-backend:${IMAGE_TAG:?set by deploy.sh}
     restart: unless-stopped
     environment:

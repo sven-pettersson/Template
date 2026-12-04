@@ -1,13 +1,15 @@
 # Diagram – Template
 
-_Genererad 2026-12-03 17:05 med /mermaid (gren `feature/parse-pdf`, inklusive ocommittade ändringar)._
+_Genererad 2026-12-03 18:10 med /mermaid (gren `feature/add-ai`, inklusive ocommittade ändringar)._
 
 ## Innehåll
 - [Katalogstruktur](#katalogstruktur)
 - [Modulberoenden](#modulberoenden)
 - [Klasser och funktioner](#klasser-och-funktioner)
+- [AI-paketet](#ai-paketet)
 - [Datamodell](#datamodell)
 - [Dataflöde](#dataflöde)
+- [Dataflöde för AI-anrop](#dataflöde-för-ai-anrop)
 - [Tester](#tester)
 - [Arbetsflöde](#arbetsflöde)
 - [Brancher](#brancher)
@@ -18,33 +20,37 @@ Projektets viktigaste mappar och filer. Testfiler och AI-loggar är sammanfattad
 ```mermaid
 flowchart TD
     root["Template/"]
-    root --> compose["docker-compose.yml, .env.example, .env.production.example"]
+    root --> compose["docker-compose.yml, docker-compose.gpu.yml, .env.example, .env.production.example"]
     root --> agents["AGENTS.md, readme.md, pyproject.toml"]
     root --> claude[".claude/ (skills, scripts/stack.py)"]
     root --> github[".github/workflows/ (ci.yml, deploy.yml)"]
     root --> deploy["deploy/ (docker-compose.prod.yml, Caddyfile, deploy.sh, server-setup.sh)"]
     root --> ai["ai/ (journal, reviews, prompts, diagrams)"]
+    root --> docs["docs/ (ai.md)"]
     root --> code["code/"]
     code --> backend["backend/ (Dockerfile, requirements*.txt)"]
     backend --> app["app/"]
     app --> core["main.py, db.py, models.py, schemas.py, settings.py"]
     app --> authmods["auth.py, security.py, features.py"]
     app --> docmods["pdf.py, extractors.py, textclean.py, uploads.py"]
-    app --> routers["routers/ (auth, config, documents, items, pdf, users)"]
+    app --> aipkg["ai/ (router, registry, base, types, anthropic, openai_compatible, ollama, http)"]
+    app --> routers["routers/ (ai, auth, config, documents, items, pdf, users)"]
     code --> frontend["frontend/ (Dockerfile, nginx.conf, vite.config.js)"]
     frontend --> src["src/ (App.jsx, api.js, main.jsx)"]
-    src --> components["components/ (Items, Documents, Users, Login, Config)"]
+    src --> components["components/ (Items, Documents, Ai, Users, Login, Config)"]
     code --> settingsdir["settings/ (seed.sql)"]
     code --> libs["libs/"]
-    code --> tests["tests/ (conftest, api_fixtures, pdf_samples, 15 test_*.py)"]
+    code --> tests["tests/ (conftest, api_fixtures, pdf_samples, 17 test_*.py)"]
 ```
 
 ## Modulberoenden
-Interna importer i backend (`code/backend/app`). Externa bibliotek visas grå, och bara de viktigaste är med.
+Interna importer i backend (`code/backend/app`). AI-paketet visas som en nod, och detaljerna finns i [AI-paketet](#ai-paketet). Externa bibliotek visas grå, och bara de viktigaste är med.
 
 ```mermaid
 flowchart LR
     main["main.py"]
+    r_ai["routers/ai.py"]
+    ai_pkg["ai/ (get_ai_router)"]
     r_auth["routers/auth.py"]
     r_config["routers/config.py"]
     r_documents["routers/documents.py"]
@@ -65,9 +71,12 @@ flowchart LR
     x_fastapi(["fastapi"])
     x_sqlalchemy(["sqlalchemy + pgvector"])
     x_pypdf(["pypdf"])
+    x_ai(["anthropic + httpx2"])
 
-    main --> r_auth & r_config & r_documents & r_items & r_pdf & r_users
+    main --> r_ai & r_auth & r_config & r_documents & r_items & r_pdf & r_users
     main --> auth & db
+    r_ai --> ai_pkg & schemas
+    ai_pkg --> settings
     r_auth --> auth & db & models & schemas
     r_config --> db & features & schemas & settings
     r_documents --> auth & db & extractors & models & pdf & schemas & uploads
@@ -86,11 +95,12 @@ flowchart LR
     db -.-> x_sqlalchemy
     models -.-> x_sqlalchemy
     pdf -.-> x_pypdf
+    ai_pkg -.-> x_ai
 
     classDef ext fill:#eeeeee,stroke:#999999,color:#333333
     classDef router fill:#e8f0fe,stroke:#4a6fa5
-    class x_fastapi,x_sqlalchemy,x_pypdf ext
-    class r_auth,r_config,r_documents,r_items,r_pdf,r_users router
+    class x_fastapi,x_sqlalchemy,x_pypdf,x_ai ext
+    class r_ai,r_auth,r_config,r_documents,r_items,r_pdf,r_users router
 ```
 
 ## Klasser och funktioner
@@ -203,6 +213,104 @@ classDiagram
     routers_auth ..> auth
 ```
 
+## AI-paketet
+Klasserna i `code/backend/app/ai/`. All kod anropar AI via `get_ai_router()`. Routern väljer provider utifrån target, och vilken klass ett target får bestäms av `AI_<TARGET>_PROVIDER` via `registry.PROVIDERS`.
+
+```mermaid
+classDiagram
+    class AIRouter {
+        +provider(target) AIProvider
+        +chat(request, target) ChatResult
+        +embed(texts, target, model, gpu) EmbeddingResult
+        +targets() list
+    }
+    class get_ai_router {
+        <<function, lru_cache>>
+    }
+    class registry {
+        <<module>>
+        +PROVIDERS
+        +build_provider(settings, timeout_seconds)
+    }
+    class AIProvider {
+        <<abstract>>
+        +type_name
+        +capabilities
+        +runs_locally
+        +missing_settings()
+        +is_configured()
+        +chat(request) ChatResult
+        +embed(texts, model, gpu) EmbeddingResult
+    }
+    class AnthropicProvider {
+        chat: beta.messages.create + fallbacks
+    }
+    class HTTPProvider {
+        <<abstract>>
+        +base_url()
+        +_post(path, payload)
+    }
+    class OllamaProvider {
+        /api/chat, /api/embed, num_gpu
+    }
+    class OpenAICompatibleProvider {
+        /chat/completions, /embeddings
+    }
+    class AISettings {
+        +targets
+        +default_target
+        +embed_target
+        +timeout_seconds
+    }
+    class AITargetSettings {
+        +name
+        +provider
+        +model
+        +base_url
+        +api_key
+        +embed_model
+        +gpu
+    }
+    class ChatRequest {
+        +messages
+        +system
+        +model
+        +max_tokens
+        +gpu
+    }
+    class ChatResult {
+        +text
+        +target
+        +provider
+        +model
+        +stop_reason
+        +input_tokens
+        +output_tokens
+    }
+    class AIError
+    class UnknownTargetError
+    class TargetNotConfiguredError
+    class CapabilityNotSupportedError
+    class ProviderError
+
+    get_ai_router ..> AIRouter
+    AIRouter ..> registry
+    AIRouter o-- AIProvider
+    AIRouter ..> AISettings
+    AISettings *-- AITargetSettings
+    registry ..> AIProvider
+    AIProvider <|-- AnthropicProvider
+    AIProvider <|-- HTTPProvider
+    HTTPProvider <|-- OllamaProvider
+    HTTPProvider <|-- OpenAICompatibleProvider
+    AIProvider ..> ChatRequest
+    AIProvider ..> ChatResult
+    AIError <|-- UnknownTargetError
+    AIError <|-- TargetNotConfiguredError
+    AIError <|-- CapabilityNotSupportedError
+    AIError <|-- ProviderError
+```
+
 ## Datamodell
 Tabellerna i PostgreSQL. `document_chunks` (streckad i texten nedan) är nästa steg och finns inte än.
 
@@ -293,6 +401,43 @@ flowchart TD
     save -.-> next["Nästa steg: chunka, embeddings, sök, prompt med källa"]
 ```
 
+## Dataflöde för AI-anrop
+Vad som händer vid `POST /api/ai/chat` eller ett anrop i koden till `get_ai_router().chat(...)`. Target, modell och GPU kan anges per anrop, och annars används värdena från `.env`.
+
+```mermaid
+flowchart TD
+    api["POST /api/ai/chat (prompt eller messages, target?, model?, gpu?)"] --> login{"require_login"}
+    login -- "ja, utan giltig token" --> e401["401"]
+    login --> valid{"AIChatRequest giltig?"}
+    valid -- "nej" --> e422a["422"]
+    valid --> req["ChatRequest"]
+    code["Kod i backend: get_ai_router().chat(request, target)"] --> req
+    req --> router["AIRouter.chat"]
+    router --> pick{"target angivet?"}
+    pick -- "nej" --> deftarget["AI_DEFAULT_TARGET"]
+    pick -- "ja" --> known{"finns target i AI_TARGETS?"}
+    deftarget --> known
+    known -- "nej" --> e422b["UnknownTargetError → 422"]
+    known --> conf{"is_configured: MODEL, API_KEY, BASE_URL?"}
+    conf -- "nej" --> e503["TargetNotConfiguredError → 503"]
+    conf --> gpu{"runs_locally?"}
+    gpu -- "nej" --> dropgpu["gpu ignoreras"]
+    gpu -- "ja" --> keepgpu["gpu per anrop, annars AI_TARGET_GPU"]
+    dropgpu --> prov{"providertyp"}
+    keepgpu --> prov
+    prov -- "anthropic" --> claude["Anthropic SDK, beta.messages.create"]
+    prov -- "openai_compatible" --> oai["POST base_url/chat/completions (OpenAI, Mistral, AnythingLLM ...)"]
+    prov -- "ollama" --> oll["POST base_url/api/chat med options.num_gpu"]
+    claude --> res["ChatResult: text, target, provider, model, stop_reason, tokens"]
+    oai --> res
+    oll --> res
+    claude -- "nätverks- eller API-fel" --> e502["ProviderError → 502"]
+    oai -- "fel eller timeout" --> e502
+    oll -- "fel eller timeout" --> e502
+    res --> resp["200 AIChatResponse"]
+    router -.-> embed["Förberett: embed() via AI_EMBED_TARGET → document_chunks och RAG"]
+```
+
 ## Tester
 Vilka testfiler som testar vilka moduler. Testerna under `*_api.py` använder fixturerna i `api_fixtures.py` och behöver databasen.
 
@@ -312,6 +457,11 @@ flowchart LR
     t_settings["test_settings.py"] --> m_settings["settings.py"]
     t_stack["test_stack_script.py"] --> m_stack[".claude/scripts/stack.py"]
     t_deploy["test_deploy_config.py"] --> m_deploy["deploy/ + deploy.yml"]
+    t_ai_settings["test_ai_settings.py"] --> m_settings
+    t_ai_router["test_ai_router.py"] --> m_ai_router["ai/router.py + registry.py"]
+    t_ai_providers["test_ai_providers.py"] --> m_ai_providers["ai/*_provider.py (MockTransport, fejkad SDK)"]
+    t_ai_api["test_ai_api.py"] --> m_r_ai["routers/ai.py (fejkad router)"]
+    t_ai_api --> fixtures
     samples["pdf_samples.py (bygger PDF:er)"]
     t_pdf --> samples
     t_extractors --> samples
@@ -385,5 +535,14 @@ gitGraph
     merge test id: "PR 10"
     checkout test
     branch feature/parse-pdf
-    commit id: "PDF + dokument (ocommittat)"
+    commit id: "4ed5df4 PDF + documents"
+    checkout test
+    merge feature/parse-pdf id: "PR 11"
+    checkout staging
+    merge test id: "PR 12"
+    checkout main
+    merge staging id: "PR 13" tag: "v0.2.1"
+    checkout test
+    branch feature/add-ai
+    commit id: "AI-koppling (ocommittat)"
 ```
