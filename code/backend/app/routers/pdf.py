@@ -10,9 +10,9 @@ router = APIRouter(prefix="/api/pdf", tags=["pdf"])
 
 
 @router.post("/extract", response_model=PdfTextRead)
-async def extract(file: UploadFile = File(description="The PDF file")):
+def extract(file: UploadFile = File(description="The PDF file")):
     """Return the text of every page in the uploaded PDF."""
-    data = await read_upload(file)
+    data = read_upload(file)
     try:
         result = extract_text(data)
     except NotAPdfError as error:

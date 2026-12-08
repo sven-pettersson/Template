@@ -9,6 +9,7 @@ Usage (from anywhere inside the repo):
     python .claude/scripts/stack.py test [pytest args]  pytest in a container on the network
     python .claude/scripts/stack.py build-frontend  build the frontend build stage
     python .claude/scripts/stack.py diagnose       status, health and logs as markdown
+    python .claude/scripts/stack.py certs          trust extra root CAs (certs/*.crt) in the containers
 """
 
 import json
@@ -36,6 +37,24 @@ COMPOSE_FILE = "docker-compose.yml"
 NAME_RE = re.compile(r"^name:\s*['\"]?([A-Za-z0-9_-]+)", re.M)
 PUBLISHED_RE = re.compile(r":(\d+)->")
 PYTHON_IMAGE = "python:3.14-slim"
+
+# Extra root certificates for networks that inspect TLS (antivirus, company proxy).
+# Local only: certs/ and docker-compose.override.yml are gitignored, and the
+# deploy uses deploy/docker-compose.prod.yml, which never reads the override.
+CERTS_DIR = "certs"
+CA_BUNDLE = "ca-bundle.pem"
+CONTAINER_CA_BUNDLE = "/certs/ca-bundle.pem"
+SYSTEM_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
+OVERRIDE_FILE = "docker-compose.override.yml"
+OVERRIDE_TEMPLATE = f"""# Local only (gitignored), written by `python .claude/scripts/stack.py certs`.
+# Makes the backend trust the root certificates in certs/ (TLS inspection).
+services:
+  backend:
+    volumes:
+      - ./{CERTS_DIR}/{CA_BUNDLE}:{CONTAINER_CA_BUNDLE}:ro
+    environment:
+      SSL_CERT_FILE: {CONTAINER_CA_BUNDLE}
+"""
 
 
 # ---------- configuration ----------
@@ -202,6 +221,24 @@ def host_path(path):
     return Path(path).resolve().as_posix()
 
 
+def build_ca_bundle(system_bundle, extra_certs):
+    """The image's CA bundle followed by the extra PEM certificates."""
+    parts = [system_bundle, *extra_certs]
+    return "".join(part if part.endswith("\n") else part + "\n" for part in parts if part.strip())
+
+
+def ca_bundle_args(root):
+    """docker run arguments that make Python and pip trust certs/ca-bundle.pem, if it exists."""
+    bundle = Path(root) / CERTS_DIR / CA_BUNDLE
+    if not bundle.is_file():
+        return []
+    return [
+        "-v", f"{host_path(bundle)}:{CONTAINER_CA_BUNDLE}:ro",
+        "-e", f"SSL_CERT_FILE={CONTAINER_CA_BUNDLE}",
+        "-e", f"PIP_CERT={CONTAINER_CA_BUNDLE}",
+    ]
+
+
 # ---------- commands ----------
 
 def cmd_env(root, _args):
@@ -287,6 +324,7 @@ def cmd_test(root, args):
         "-e", "PYTHONDONTWRITEBYTECODE=1",
         "-e", f"DATABASE_URL={url}",
         "-e", f"EMBEDDING_DIM={config['EMBEDDING_DIM']}",
+        *ca_bundle_args(root),
         PYTHON_IMAGE, "sh", "-c",
         "pip install -q --root-user-action=ignore --disable-pip-version-check "
         "-r code/backend/requirements-dev.txt && pytest -p no:cacheprovider -rs "
@@ -345,6 +383,34 @@ def cmd_diagnose(root, _args):
     return 0
 
 
+def cmd_certs(root, _args):
+    """Build certs/ca-bundle.pem from the image's CAs + certs/*.crt and write
+    the compose override that mounts it in the backend."""
+    certs = Path(root) / CERTS_DIR
+    extra = sorted(certs.glob("*.crt")) if certs.is_dir() else []
+    if not extra:
+        print(f"Inga certifikat: lägg rotcertifikatet (PEM) som {CERTS_DIR}/<namn>.crt först.")
+        return 1
+    result = run(["docker", "run", "--rm", PYTHON_IMAGE, "cat", SYSTEM_CA_BUNDLE])
+    if result.returncode != 0 or "BEGIN CERTIFICATE" not in result.stdout:
+        print(f"FEL: kunde inte läsa {SYSTEM_CA_BUNDLE} ur {PYTHON_IMAGE}:\n{result.stderr}")
+        return 1
+    texts = [path.read_text(encoding="utf-8") for path in extra]
+    bad = [path.name for path, text in zip(extra, texts) if "BEGIN CERTIFICATE" not in text]
+    if bad:
+        print(f"FEL: inte PEM-format: {', '.join(bad)}")
+        return 1
+    (certs / CA_BUNDLE).write_text(build_ca_bundle(result.stdout, texts), encoding="utf-8", newline="\n")
+    print(f"OK: {CERTS_DIR}/{CA_BUNDLE} med {', '.join(p.name for p in extra)}")
+    override = Path(root) / OVERRIDE_FILE
+    if not override.exists():
+        override.write_text(OVERRIDE_TEMPLATE, encoding="utf-8", newline="\n")
+        print(f"OK: {OVERRIDE_FILE} skriven. Starta om backend: docker compose up -d backend")
+    elif CONTAINER_CA_BUNDLE not in override.read_text(encoding="utf-8"):
+        print(f"Obs: {OVERRIDE_FILE} finns redan. Lägg till i den för backend:\n{OVERRIDE_TEMPLATE}")
+    return 0
+
+
 COMMANDS = {
     "env": cmd_env,
     "ports": cmd_ports,
@@ -354,6 +420,7 @@ COMMANDS = {
     "test": cmd_test,
     "build-frontend": cmd_build_frontend,
     "diagnose": cmd_diagnose,
+    "certs": cmd_certs,
 }
 
 

@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI
 
 from app.auth import ensure_root_admin, require_login
 from app.db import SessionLocal, init_db
-from app.routers import auth, config, documents, items, pdf, users
+from app.routers import ai, auth, config, documents, items, pdf, users
 
 
 @asynccontextmanager
@@ -38,6 +38,7 @@ app.include_router(users.router)
 app.include_router(items.router, dependencies=[Depends(require_login)])
 app.include_router(pdf.router, dependencies=[Depends(require_login)])
 app.include_router(documents.router, dependencies=[Depends(require_login)])
+app.include_router(ai.router, dependencies=[Depends(require_login)])
 
 
 @app.get("/api/health", tags=["system"])

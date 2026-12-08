@@ -7,11 +7,15 @@ from app.settings import get_settings
 MB = 1024 * 1024
 
 
-async def read_upload(file: UploadFile) -> bytes:
-    """Read the whole upload. 413 above PDF_MAX_MB, 400 for an empty file."""
+def read_upload(file: UploadFile) -> bytes:
+    """Read the whole upload. 413 above PDF_MAX_MB, 400 for an empty file.
+
+    Synchronous (reads the spooled file directly) so the upload endpoints can
+    be plain `def` and run in FastAPI's thread pool.
+    """
     max_bytes = get_settings().pdf_max_mb * MB
     data = bytearray()
-    while chunk := await file.read(MB):
+    while chunk := file.file.read(MB):
         data.extend(chunk)
         if len(data) > max_bytes:
             raise HTTPException(

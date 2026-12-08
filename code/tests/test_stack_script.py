@@ -90,3 +90,24 @@ def test_plan_ports_never_suggests_the_same_port_twice():
 
 def test_port_is_free_respects_docker_ports():
     assert stack.port_is_free(1, docker_ports={1}) is False
+
+
+def test_build_ca_bundle_appends_extra_certs_with_newlines():
+    system = "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----"
+    extra = ["-----BEGIN CERTIFICATE-----\nB\n-----END CERTIFICATE-----\n", "  \n"]
+    assert stack.build_ca_bundle(system, extra) == (
+        "-----BEGIN CERTIFICATE-----\nA\n-----END CERTIFICATE-----\n"
+        "-----BEGIN CERTIFICATE-----\nB\n-----END CERTIFICATE-----\n"
+    )
+
+
+def test_ca_bundle_args_empty_without_bundle(root):
+    assert stack.ca_bundle_args(root) == []
+
+
+def test_ca_bundle_args_mount_bundle_and_set_env(root):
+    (root / "certs").mkdir()
+    (root / "certs" / "ca-bundle.pem").write_text("x", encoding="utf-8")
+    args = stack.ca_bundle_args(root)
+    assert args[:2] == ["-v", f"{stack.host_path(root / 'certs' / 'ca-bundle.pem')}:/certs/ca-bundle.pem:ro"]
+    assert args[2:] == ["-e", "SSL_CERT_FILE=/certs/ca-bundle.pem", "-e", "PIP_CERT=/certs/ca-bundle.pem"]

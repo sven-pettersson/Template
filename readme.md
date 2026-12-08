@@ -139,6 +139,7 @@ docker compose down -v     # raderar också databasen
 | Frontend visar `Backend: unreachable` | Kontrollera `curl http://localhost:8000/api/health` och `docker compose logs frontend` |
 | Bygget avbryts med `TLS handshake timeout` eller `failed to fetch` | Nätverksfel mot Docker Hub. Försök igen, eller hämta images en i taget med `docker pull` (`pgvector/pgvector:pg17`, `python:3.14-slim`, `node:24-alpine`, `nginx:alpine`) |
 | Du har ändrat `EMBEDDING_DIM` eller databaslösenordet | Databasen måste skapas om: `docker compose down -v` och sedan `docker compose up --build -d` |
+| `CERTIFICATE_VERIFY_FAILED` i containrarna (pip i `/stack-test`, "Could not reach ..." vid externa AI-anrop) | Ett antivirus eller en företagsproxy läser av TLS-trafiken med ett eget rotcertifikat som Windows litar på men inte containrarna. Exportera rotcertifikatet i PEM-format till `certs/<namn>.crt` och kör `python .claude/scripts/stack.py certs`. Det bygger `certs/ca-bundle.pem` och skriver `docker-compose.override.yml`, så att backend och `/stack-test` litar på certifikatet. Starta sedan om backend med `docker compose up -d backend`. Båda filerna är gitignorerade och gäller bara lokalt. Deployen läser aldrig override-filen |
 | Du vet inte vad som är fel | `python .claude/scripts/stack.py diagnose` samlar status, portar, hälsokontroller och loggar |
 
 ### Staging och produktion
@@ -274,10 +275,15 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   | POST | `/api/auth/logout` | Avsluta sessionen |
   | GET | `/api/auth/me` | Den inloggade användaren |
   | GET, POST | `/api/users` | Lista och skapa användare (admin) |
-  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner. 409 om samma fil redan finns |
-  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner |
+  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner, chunkar och embeddings. 409 om samma fil redan finns |
+  | POST | `/api/documents/search` | Sökning (`query`, `limit`, `document_ids`, `mode`: `hybrid` som standard, `vector` eller `text`) med pgvector och fulltext. Ger chunkar med dokument, sida och score |
+  | POST | `/api/documents/ask` | Svar på en fråga utifrån dokumenten (RAG), med numrerade källor (`question`, `limit`, `document_ids`, `search_mode`, `target`, `model`) |
+  | POST | `/api/documents/{id}/index` | Chunka och embedda ett dokument igen. `?chunking=rulebook` låter en AI-modell dela texten i regler och ämnen (kostar en liten summa) |
+  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner, chunkar och embeddings |
   | GET, DELETE | `/api/documents/{id}` | Ett dokument med sektioner, respektive radera det |
   | POST | `/api/pdf/extract` | Ladda upp en PDF (`file`) och få texten per sida. Inget sparas. 413 om filen är större än `PDF_MAX_MB`, 415 om den inte är en PDF, 422 om den är krypterad eller trasig |
+  | GET | `/api/ai/targets` | Konfigurerade AI-targets (utan nycklar). Se [docs/ai.md](docs/ai.md) |
+  | POST | `/api/ai/chat` | Anropa AI med valfritt `target`, `model` och `gpu` per anrop |
   | DELETE | `/api/users/{id}` | Ta bort en användare (admin). Root-admin och den egna användaren kan inte tas bort |
 
   Items- och PDF-endpoints kräver `Authorization: Bearer <token>` när inloggning är påslagen.
@@ -305,10 +311,25 @@ Uppladdade filer sparas generiskt, alltså inte knutet till PDF, så att samma s
 |---|---|
 | `documents` | Ett rad per källa: `source_type` (`pdf`, `text` eller `markdown`), `title`, `filename`, `mime_type`, `size_bytes`, `sha256` (unik, så att samma fil inte sparas två gånger), `metadata` (JSONB, till exempel `page_count` och `author`), `created_by` och `created_at` |
 | `document_sections` | Källans naturliga delar i ordning: `position`, `kind` (`page` för PDF, `body` för text), `label` (till exempel "Page 3"), `text`, `metadata` (JSONB, till exempel `{"page": 3}`) och `char_count` |
+| `document_chunks` | Sektionerna delade i bitar om högst `CHUNK_SIZE` tecken: `section_id`, `position`, `text`, `char_start` och `char_end`, sektionens `metadata`, `embedding vector(DOCUMENT_EMBEDDING_DIM)` med HNSW-index, och `embedding_model` |
 
 - **Ny filtyp:** lägg till en detektor och en extraktor i `EXTRACTORS` i `code/backend/app/extractors.py`. Databasen och API:t ändras inte.
-- **Nästa steg:** tabellen `document_chunks` (text och `embedding vector`) byggs från sektionerna. Varje chunk kan då spåras till dokument och sida, vilket ger källhänvisningar när texten används i promptar.
-- Frontend har fliken **Documents** för att ladda upp, visa och ta bort dokument.
+- **Chunkning och embeddings:** sker automatiskt vid uppladdning (`chunking.py`, `indexing.py`) via `AI_EMBED_TARGET`, som standard Ollama `nomic-embed-text`. Varje chunk embeddas med prefix och sammanhang (dokument och sida). Sökningen görs i databasen, hybrid med pgvector (cosinusavstånd) och fulltext. Se [docs/ai.md](docs/ai.md#embeddings-och-dokumentsökning).
+- **AI-chunkning:** knappen **AI index** eller `?chunking=rulebook` låter en extern modell (`AI_CHUNK_MODEL`, till exempel `gpt-4.1-mini`) dela texten i regler och ämnen med rubrik och sammanfattning. Texten skrivs aldrig om (`ai_chunking.py`).
+- **Mätning:** `code/libs/rag_eval.py` mäter sökningens träffsäkerhet och de lokala svaren mot en frågebank. Se [docs/ai.md](docs/ai.md#mäta-sökkvaliteten).
+- **RAG-svar:** `POST /api/documents/ask` hämtar de bästa träffarna och låter chattmodellen svara med hänvisningar som [1], [2] till dokument och sida (`answering.py`).
+- Frontend har fliken **Documents** för att ladda upp, söka, ställa frågor (**Ask**), indexera, visa och ta bort dokument.
+
+## AI
+
+Backend kan anropa både externa AI-tjänster (Claude, OpenAI-kompatibla tjänster) och lokala modeller (Ollama, AnythingLLM) genom ett gemensamt gränssnitt.
+
+- Leverantör, modell och GPU-användning ställs in med `AI_*` i `.env`. Att byta leverantör kräver ingen kodändring.
+- Varje anrop kan välja `target` (till exempel `external` eller `local`), `model` och `gpu`.
+- `POST /api/ai/chat` och `GET /api/ai/targets`, och fliken **AI** i frontend.
+- `embed()` används för dokumentsökning och RAG-svar (`POST /api/documents/ask`).
+
+Allt om inställningar, exempel per leverantör, styrning per anrop och grafikkort finns i **[docs/ai.md](docs/ai.md)**.
 
 ## Miljövariabler
 
@@ -320,6 +341,9 @@ Läses från `.env` i roten (se `.env.example`). Alla har standardvärden.
 | `POSTGRES_PASSWORD` | `app` | Databaslösenord. Byt utanför lokal utveckling |
 | `POSTGRES_DB` | `app` | Databasnamn |
 | `EMBEDDING_DIM` | `3` | Längd på vektorn i `items.embedding` |
+| `DOCUMENT_EMBEDDING_DIM` | `768` | Längd på vektorn i `document_chunks.embedding`. Måste stämma med embedding-modellen |
+| `CHUNK_SIZE`, `CHUNK_OVERLAP` | `1000`, `150` | Tecken per chunk och överlapp mellan chunkar |
+| `AI_CHUNK_TARGET`, `AI_CHUNK_MODEL` | `external`, tom | Target och modell för AI-chunkning (tom modell = targetets standard) |
 | `DB_PORT` | `5432` | Port på värden för databasen |
 | `BACKEND_PORT` | `8000` | Port på värden för backend |
 | `FRONTEND_PORT` | `3000` | Port på värden för frontend |
@@ -363,6 +387,7 @@ I Swagger loggar du in med `/api/auth/login`, klickar på **Authorize** och klis
 ├── .env.example
 ├── pyproject.toml            # pytest-konfiguration
 ├── .claude/                  # Projektets Claude Code-skills och stack.py
+├── docs/                     # ai.md: AI-koppling, inställningar och GPU
 ├── deploy/                   # Produktionscompose, Caddy, deploy- och serverskript (se deploy/README.md)
 ├── code/
 │   ├── backend/              # FastAPI (Dockerfile, requirements*.txt, app/ med routers/)

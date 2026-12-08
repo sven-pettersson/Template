@@ -4,7 +4,7 @@
 En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend med Swagger och PostgreSQL med pgvector, allt i Docker Compose. Se `readme.md` för beskrivning av containrarna.
 
 ## Teknik
-- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector, pypdf och python-multipart för PDF-uppladdning (`code/backend/requirements.txt`)
+- Backend: Python 3.14, FastAPI, SQLAlchemy, psycopg, pgvector, pypdf och python-multipart för PDF-uppladdning, anthropic och httpx2 för AI-anrop (`code/backend/requirements.txt`)
 - Frontend: React 19 + Vite, serveras av nginx (`code/frontend/package.json`)
 - Databas: PostgreSQL 17 med pgvector (`pgvector/pgvector:pg17`)
 - Tester: pytest (konfiguration i `pyproject.toml`, testberoenden i `code/backend/requirements-dev.txt`)
@@ -12,8 +12,10 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 ## Struktur
 - `docker-compose.yml`, `.env.example` – tjänsterna `db`, `backend`, `frontend` och deras inställningar
 - `code/backend/` – FastAPI-appen (`app/`), Dockerfile och requirements. Inloggning: `settings.py` (env), `features.py` (växlar), `security.py` (hashning, tokens), `auth.py` (Bearer-dependencies)
+- AI: anropa alltid via `get_ai_router()` i `app/ai/` (target, modell och GPU per anrop), aldrig direkt mot en SDK eller ett HTTP-API. Leverantörer ställs in med `AI_*` i `.env`. Nya providertyper registreras i `app/ai/registry.py`. Se `docs/ai.md`. Tester får aldrig göra riktiga AI-anrop.
 - Textrensning: använd `normalize_text` (flerradig text) och `normalize_line` (titlar, etiketter) i `app/textclean.py` för all text från externa källor. Skriv ingen egen rensning.
 - Dokument: `extractors.py` gör om en fil till dokument och sektioner (`documents`, `document_sections`). En ny filtyp läggs till i `EXTRACTORS` där, och lagringen är generisk.
+- Chunkning och embeddings: dela text med `chunk_text`/`chunk_sections` i `chunking.py` och indexera med `index_document` i `indexing.py` (skriver `document_chunks`). Det som embeddas byggs med `document_text`/`query_text` i `embedtext.py` (prefix och sammanhang). AI-chunkning (`chunking=rulebook`) finns i `ai_chunking.py`. Sökning görs i SQL (pgvector `cosine_distance` och fulltext, hybrid med RRF), inte i Python, via `search_chunks` i `retrieval.py`. RAG-svar byggs med `answer_question` i `answering.py`. Testerna använder `FakeEmbedRouter` (embed och chat) i `code/tests/embedding_fakes.py`. Sökkvalitet mäts med `code/libs/rag_eval.py` (riktiga modeller, ingen pytest).
 - `code/frontend/` – React-appen (`src/`), Dockerfile och `nginx.conf`
 - `code/tests/` – tester (pytest hittar modulerna i `libs/`, `settings/` och `backend/` via `pyproject.toml`)
 - `.claude/` – projektets Claude Code-skills och `scripts/stack.py`
