@@ -15,7 +15,7 @@ Backend kan anropa AI-modeller, både **externa** (molntjänster) och **lokala**
 - [API](#api)
 - [Lägga till en leverantör eller ett target](#lägga-till-en-leverantör-eller-ett-target)
 - [Felsökning](#felsökning)
-- [Embeddings och RAG (nästa steg)](#embeddings-och-rag-nästa-steg)
+- [Embeddings och dokumentsökning](#embeddings-och-dokumentsökning)
 
 ## Begrepp
 
@@ -252,10 +252,74 @@ URL:er till leverantörer kommer bara från inställningarna, aldrig från förf
 | Långsamma svar lokalt | Modellen kör på CPU. Kontrollera med `ollama ps`, sätt `AI_LOCAL_GPU=on` och se avsnittet om grafikkort |
 | Timeout | Höj `AI_TIMEOUT_SECONDS`, eller använd en mindre modell |
 
-## Embeddings och RAG (nästa steg)
+## Embeddings och dokumentsökning
 
-`router.embed(texts, target=None, model=None, gpu=None)` ger `EmbeddingResult(vectors, dimensions, ...)`. Den stöds av `ollama` och `openai_compatible`. Som standard används `AI_EMBED_TARGET` (`local`) och dess `AI_<TARGET>_EMBED_MODEL`.
+`router.embed(texts, target=None, model=None, gpu=None)` ger `EmbeddingResult(vectors, dimensions, ...)`. Den stöds av `ollama` och `openai_compatible`. Som standard används `AI_EMBED_TARGET` (`local`) och dess `AI_<TARGET>_EMBED_MODEL` (`nomic-embed-text`).
 
-Planen framåt är att `document_sections` chunkas och embeddas till en tabell `document_chunks` med en kolumn av typen `vector`. De mest relevanta chunkarna hämtas med cosinusavstånd, och prompten byggs med källhänvisningar.
+### Flödet
 
-**Obs:** vektorlängden i databasen (`EMBEDDING_DIM`) måste stämma med embedding-modellen. `nomic-embed-text` ger till exempel 768 dimensioner.
+```mermaid
+flowchart LR
+    upload["POST /api/documents"] --> sections["document_sections (en per sida)"]
+    sections --> chunk["chunking.py: chunk_text (CHUNK_SIZE, CHUNK_OVERLAP)"]
+    chunk --> embed["indexing.py: router.embed() i omgångar om 32"]
+    embed --> table["document_chunks: text, metadata, embedding vector(768), embedding_model"]
+    query["POST /api/documents/search"] --> qembed["router.embed(fråga)"]
+    qembed --> sql["SQL: ORDER BY embedding <=> fråga (HNSW-index)"]
+    table --> sql
+    sql --> hits["träffar med dokument, sida och score"]
+```
+
+1. **Chunkning** (`app/chunking.py`): varje sektion delas i bitar om högst `CHUNK_SIZE` tecken. Den delar helst vid stycke, sedan vid radbrytning, mening och ord. `CHUNK_OVERLAP` tecken upprepas i början av nästa bit, så att ett sammanhang som korsar en gräns inte försvinner. En chunk korsar aldrig en sektionsgräns, så en träff kan alltid visa sin sida.
+2. **Indexering** (`app/indexing.py`): chunkarna sparas i `document_chunks` med sektionens metadata (till exempel `{"page": 3}`), sin embedding och namnet på modellen. Det görs automatiskt vid uppladdning. Går embedding inte att göra, till exempel för att Ollama inte körs eller modellen inte är hämtad, sparas chunkarna ändå utan vektor. Svaret innehåller då `embedding_error`, och du kan köra `POST /api/documents/{id}/index` senare.
+3. **Sökning** sker i databasen med pgvector:
+   - frågan embeddas med samma target och modell
+   - PostgreSQL sorterar på cosinusavstånd (`<=>`) med HNSW-indexet `ix_document_chunks_embedding`
+   - bara vektorer från samma modell jämförs (`embedding_model`)
+
+### API
+
+| Metod | Sökväg | Beskrivning |
+|---|---|---|
+| POST | `/api/documents` | Laddar upp, chunkar och embeddar. Svaret har `chunk_count`, `embedded_count` och `embedding_error`. |
+| POST | `/api/documents/{id}/index` | Chunkar och embeddar ett dokument igen, till exempel äldre dokument, efter byte av modell eller när Ollama inte körde. |
+| POST | `/api/documents/search` | `{"query": "...", "limit": 5, "document_ids": [1, 2], "target": null, "model": null}` ger träffar med `document_title`, `section_label`, `metadata`, `text`, `distance` och `score` (1 − distance). |
+
+```bash
+curl -s http://localhost:8000/api/documents/search   -H "Content-Type: application/json"   -d '{"query": "Vad säger avtalet om uppsägning?", "limit": 3}'
+```
+
+Felkoderna är samma som för `/api/ai/chat`: 422 (okänt target eller fel dimension), 503 (target ej konfigurerat) och 502 (providern svarar inte).
+
+### Inställningar
+
+| Variabel | Standard | Betydelse |
+|---|---|---|
+| `DOCUMENT_EMBEDDING_DIM` | `768` | Vektorlängden i `document_chunks.embedding`. Måste stämma med embedding-modellen. |
+| `CHUNK_SIZE` | `1000` | Högsta antal tecken per chunk, minst 100. |
+| `CHUNK_OVERLAP` | `150` | Tecken som upprepas i nästa chunk, högst halva `CHUNK_SIZE`. |
+| `AI_EMBED_TARGET` | `local` | Vilket target som gör embeddings. |
+| `AI_<TARGET>_EMBED_MODEL` | `nomic-embed-text` (local) | Embedding-modellen. |
+
+`EMBEDDING_DIM` gäller bara exempeltabellen `items`.
+
+### Kom igång
+
+```bash
+ollama pull nomic-embed-text                              # Ollama på datorn
+docker compose exec ollama ollama pull nomic-embed-text   # Ollama i Docker
+```
+
+Ladda sedan upp ett dokument i fliken **Documents** och sök i fältet ovanför listan. Dokument som laddades upp innan modellen fanns indexerar du med knappen **Index**.
+
+### Byta embedding-modell
+
+Vektorer från olika modeller kan inte jämföras. Byter du modell gör du så här:
+1. Sätt `AI_<TARGET>_EMBED_MODEL` och, om dimensionen ändras, `DOCUMENT_EMBEDDING_DIM`. Exempel: OpenAI `text-embedding-3-small` har 1536 dimensioner och `mxbai-embed-large` har 1024.
+2. Ändras dimensionen måste tabellen göras om, eftersom `create_all` aldrig ändrar en befintlig tabell. Backend varnar i loggen vid start. Kör `DROP TABLE document_chunks;` med `/db --write`, eller `/db-reset` som raderar all data, och starta om backend med `docker compose up -d backend`.
+3. Indexera dokumenten igen med `POST /api/documents/{id}/index`.
+
+**Begränsning:** HNSW-indexet klarar högst 2000 dimensioner. Modeller med fler dimensioner, till exempel OpenAI `text-embedding-3-large` med 3072, fungerar bara utan index, eller med `halfvec` som inte ingår här.
+
+### Nästa steg: RAG
+Hämta de bästa träffarna med sökningen och lägg in deras text, med dokument och sida som källa, i `system` eller i prompten till `router.chat(...)`.

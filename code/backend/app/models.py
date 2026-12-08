@@ -3,11 +3,11 @@
 from datetime import UTC, datetime
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.db import EMBEDDING_DIM, Base
+from app.db import DOCUMENT_EMBEDDING_DIM, EMBEDDING_DIM, Base
 
 
 def utcnow() -> datetime:
@@ -61,8 +61,9 @@ class AppSetting(Base):
 # ---------- documents ----------
 # Generic storage for uploaded sources. A document holds metadata; its
 # sections are the source's natural parts in order (pages of a PDF, the body
-# of a text file). The next step adds document_chunks with embeddings that
-# point back to a section, so answers can cite document and page.
+# of a text file). Sections are split into document_chunks with embeddings
+# (app/chunking.py, app/indexing.py); each chunk points back to its section,
+# so search hits can cite document and page.
 
 
 class Document(Base):
@@ -88,6 +89,12 @@ class Document(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    chunks: Mapped[list["DocumentChunk"]] = relationship(
+        back_populates="document",
+        order_by="DocumentChunk.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
 
 class DocumentSection(Base):
@@ -106,3 +113,42 @@ class DocumentSection(Base):
     char_count: Mapped[int] = mapped_column(Integer)
 
     document: Mapped[Document] = relationship(back_populates="sections")
+
+
+class DocumentChunk(Base):
+    """A piece of one section with its embedding. Searched with pgvector."""
+
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "position"),
+        # Approximate nearest-neighbour index for cosine distance (<=>).
+        Index(
+            "ix_document_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    section_id: Mapped[int] = mapped_column(
+        ForeignKey("document_sections.id", ondelete="CASCADE"), index=True
+    )
+    position: Mapped[int] = mapped_column(Integer)  # order within the document
+    text: Mapped[str] = mapped_column(Text)
+    char_count: Mapped[int] = mapped_column(Integer)
+    char_start: Mapped[int] = mapped_column(Integer)  # offsets in the section text
+    char_end: Mapped[int] = mapped_column(Integer)
+    meta: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
+    # NULL until embedded (e.g. if the embedding model was not reachable).
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(DOCUMENT_EMBEDDING_DIM), default=None
+    )
+    embedding_model: Mapped[str | None] = mapped_column(String(200), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    document: Mapped[Document] = relationship(back_populates="chunks")
+    section: Mapped[DocumentSection] = relationship()

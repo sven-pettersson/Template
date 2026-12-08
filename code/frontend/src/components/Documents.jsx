@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { deleteJson, getJson, postForm } from "../api.js";
+import { deleteJson, getJson, postForm, postJson } from "../api.js";
 
 // Upload documents (PDF, .txt, .md). Each is stored as a document with sections
-// (one per PDF page). Same pattern as Items.jsx.
+// (one per PDF page), split into chunks with embeddings, and can be searched
+// semantically. Same pattern as Items.jsx.
 export default function Documents() {
   const [documents, setDocuments] = useState([]);
   const [open, setOpen] = useState(null); // full document with sections
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState(null);
+  const [searching, setSearching] = useState(false);
   const fileInput = useRef(null);
 
   const load = () => getJson("/api/documents").then(setDocuments).catch((e) => setError(e.message));
@@ -25,13 +30,47 @@ export default function Documents() {
     try {
       const form = new FormData();
       form.append("file", file);
-      await postForm("/api/documents", form);
+      const created = await postForm("/api/documents", form);
       fileInput.current.value = "";
+      setNotice(
+        created.embedding_error
+          ? `Stored, but not embedded: ${created.embedding_error}`
+          : `Stored with ${created.chunk_count} chunks.`,
+      );
       await load();
     } catch (e) {
       setError(e.message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function search(event) {
+    event.preventDefault();
+    setError("");
+    setSearching(true);
+    try {
+      setHits(await postJson("/api/documents/search", { query, limit: 5 }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  async function reindex(doc) {
+    setError("");
+    setNotice("");
+    try {
+      const result = await postJson(`/api/documents/${doc.id}/index`, {});
+      setNotice(
+        result.embedding_error
+          ? `"${doc.title}": ${result.chunk_count} chunks, not embedded: ${result.embedding_error}`
+          : `"${doc.title}": ${result.embedded_count} chunks embedded with ${result.embedding_model}.`,
+      );
+      await load();
+    } catch (e) {
+      setError(e.message);
     }
   }
 
@@ -65,7 +104,40 @@ export default function Documents() {
           {busy ? "Uploading..." : "Upload"}
         </button>
       </form>
+      <form onSubmit={search} style={{ display: "flex", gap: "0.5rem", marginBottom: "1rem" }}>
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search the documents..."
+          required
+          style={{ flex: 1 }}
+        />
+        <button type="submit" disabled={searching}>
+          {searching ? "Searching..." : "Search"}
+        </button>
+      </form>
       {error && <p style={{ color: "#b00020" }}>{error}</p>}
+      {notice && <p>{notice}</p>}
+      {hits && (
+        <div style={{ marginBottom: "1rem" }}>
+          <h3>Results</h3>
+          {hits.length === 0 ? (
+            <p>No matches (are the documents embedded?).</p>
+          ) : (
+            <ol>
+              {hits.map((hit) => (
+                <li key={hit.chunk_id} style={{ marginBottom: "0.5rem" }}>
+                  <strong>{hit.document_title}</strong>
+                  {hit.section_label && <> – {hit.section_label}</>} (score {hit.score.toFixed(3)})
+                  <div style={{ whiteSpace: "pre-wrap", background: "#f5f5f5", padding: "0.5rem" }}>
+                    {hit.text.length > 400 ? `${hit.text.slice(0, 400)}...` : hit.text}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
       {documents.length === 0 ? (
         <p>No documents yet.</p>
       ) : (
@@ -73,9 +145,13 @@ export default function Documents() {
           {documents.map((doc) => (
             <li key={doc.id} style={{ marginBottom: "0.5rem" }}>
               <strong>{doc.title}</strong> ({doc.source_type}, {doc.section_count} sections,{" "}
+              {doc.embedded_count}/{doc.chunk_count} chunks embedded,{" "}
               {new Date(doc.created_at).toLocaleString()}){" "}
               <button type="button" onClick={() => toggle(doc)}>
                 {open?.id === doc.id ? "Hide" : "Show"}
+              </button>{" "}
+              <button type="button" onClick={() => reindex(doc)}>
+                Index
               </button>{" "}
               <button type="button" onClick={() => remove(doc)}>
                 Delete
