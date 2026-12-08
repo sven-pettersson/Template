@@ -28,11 +28,20 @@ services:
       retries: 10
 
   backend:
+    # AI_* settings (targets, provider, model, keys) come from .env. See docs/ai.md.
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     image: ${REGISTRY:?set by deploy.sh}/${IMAGE_NAME:?set by deploy.sh}-backend:${IMAGE_TAG:?set by deploy.sh}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-app}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-3}
+      DOCUMENT_EMBEDDING_DIM: ${DOCUMENT_EMBEDDING_DIM:-768}
+      CHUNK_SIZE: ${CHUNK_SIZE:-1000}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-150}
       # Required here: a missing APP_ENV must never fall back to "local".
       APP_ENV: ${APP_ENV:?set APP_ENV in .env (staging or production)}
       AUTH_ENABLED: ${AUTH_ENABLED:-true}

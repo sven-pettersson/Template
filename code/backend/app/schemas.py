@@ -1,6 +1,7 @@
 """Request and response models used by the API (and shown in Swagger)."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -152,7 +153,139 @@ class DocumentSummary(BaseModel):
     created_by: int | None
     created_at: datetime
     section_count: int = 0
+    chunk_count: int = 0
+    embedded_count: int = 0  # chunks that have an embedding
 
 
 class DocumentRead(DocumentSummary):
     sections: list[SectionRead]
+    # Only set by upload: why embedding failed (the chunks are stored anyway).
+    embedding_error: str | None = None
+
+
+class IndexRead(BaseModel):
+    document_id: int
+    chunk_count: int
+    embedded_count: int
+    embedding_model: str | None
+    embedding_error: str | None
+    chunking: str  # strategy actually used: fixed or rulebook
+    chunking_model: str | None = None  # AI model that chose the chunks
+    chunking_warning: str | None = None  # why AI chunking fell back to fixed
+
+
+SearchMode = Literal["vector", "text", "hybrid"]
+
+
+class DocumentSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=5, ge=1, le=50)
+    document_ids: list[int] | None = Field(default=None, max_length=1000)
+    # Must be the same target/model that embedded the documents (default AI_EMBED_TARGET).
+    target: str | None = None
+    model: str | None = None
+    # hybrid = vector + full-text search merged (best in general); vector or text alone.
+    mode: SearchMode = "hybrid"
+
+    @field_validator("query")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        return value
+
+
+class DocumentSearchHit(BaseModel):
+    chunk_id: int
+    document_id: int
+    document_title: str
+    section_id: int
+    section_label: str | None
+    metadata: dict  # AI chunks: title, rule_id, kind, summary, keywords, pages
+    context: str = ""  # what was embedded before the text (document, page, AI summary)
+    text: str
+    distance: float  # cosine distance, 0 = same direction
+    score: float  # 1 - distance
+    rank: float  # fused rank (Reciprocal Rank Fusion), the sort order
+
+
+class DocumentAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=5, ge=1, le=20)  # number of chunks given as sources
+    document_ids: list[int] | None = Field(default=None, max_length=1000)
+    # Chat model that writes the answer (default AI_DEFAULT_TARGET).
+    target: str | None = None
+    model: str | None = None
+    # Embedding model for the search: must be the one that embedded the documents.
+    embed_target: str | None = None
+    embed_model: str | None = None
+    search_mode: SearchMode = "hybrid"
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
+
+
+class DocumentAnswer(BaseModel):
+    answer: str
+    sources: list[DocumentSearchHit]  # [1] in the answer is sources[0]
+    model: str | None  # null when no source was found and no model was asked
+    target: str | None
+
+
+# ---------- AI ----------
+
+MAX_AI_CHARS = 200_000
+
+
+class AIChatMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+class AIChatRequest(BaseModel):
+    """Either `prompt` (one user message) or `messages` (a conversation)."""
+
+    prompt: str | None = Field(default=None, min_length=1, examples=["Summarize RAG in one sentence."])
+    messages: list[AIChatMessage] | None = Field(default=None, min_length=1, max_length=100)
+    system: str | None = None
+    target: str | None = Field(default=None, description="external, local, ... (default: AI_DEFAULT_TARGET)")
+    model: str | None = Field(default=None, max_length=200, description="Default: AI_<TARGET>_MODEL")
+    gpu: Literal["auto", "on", "off"] | None = Field(default=None, description="Local models only")
+    max_tokens: int = Field(default=16000, ge=1, le=32000)
+
+    @model_validator(mode="after")
+    def _prompt_or_messages(self):
+        if (self.prompt is None) == (self.messages is None):
+            raise ValueError("give exactly one of prompt or messages")
+        total = len(self.prompt or "") + len(self.system or "") + sum(len(m.content) for m in self.messages or [])
+        if total > MAX_AI_CHARS:
+            raise ValueError(f"the request is longer than {MAX_AI_CHARS} characters")
+        return self
+
+
+class AIChatResponse(BaseModel):
+    text: str
+    target: str
+    provider: str
+    model: str
+    stop_reason: str | None
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+class AITargetRead(BaseModel):
+    name: str
+    provider: str
+    model: str
+    embed_model: str | None
+    configured: bool
+    missing: list[str]
+    capabilities: list[str]
+    runs_locally: bool
+    gpu: str | None
+    default: bool
+    embed_default: bool

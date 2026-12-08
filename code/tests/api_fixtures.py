@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.ai import TargetNotConfiguredError, get_ai_router
 from app.db import engine, get_db, init_db
 from app.main import app
 from app.models import User
@@ -24,6 +25,12 @@ FEATURE_ENV = (
     "ADMIN_EMAIL",
     "ADMIN_PASSWORD",
     "PDF_MAX_MB",
+    "CHUNK_SIZE",
+    "CHUNK_OVERLAP",
+    "AI_CHUNK_TARGET",
+    "AI_CHUNK_MODEL",
+    "AI_CHUNK_WINDOW_CHARS",
+    "AI_CHUNK_MAX_CHARS",
 )
 
 
@@ -34,9 +41,23 @@ def clean_feature_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+class NoAIRouter:
+    """Default AI router in API tests: no real AI calls, every call fails as
+    "not configured". Tests that need AI override get_ai_router themselves."""
+
+    def _fail(self, *args, **kwargs):
+        raise TargetNotConfiguredError("AI is disabled in tests")
+
+    chat = embed = embed_model = _fail
+
+    def targets(self):
+        return []
+
+
 @pytest.fixture
 def client():
     # No `with` block: the lifespan (init_db) is not run, so no database is needed.
+    app.dependency_overrides[get_ai_router] = NoAIRouter
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -51,6 +72,7 @@ def db_session():
 
     transaction = connection.begin()
     session = Session(bind=connection, join_transaction_mode="create_savepoint")
+    session.execute(text("DELETE FROM document_chunks"))
     session.execute(text("DELETE FROM document_sections"))
     session.execute(text("DELETE FROM documents"))
     session.execute(text("DELETE FROM sessions"))
