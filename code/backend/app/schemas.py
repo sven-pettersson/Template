@@ -153,10 +153,50 @@ class DocumentSummary(BaseModel):
     created_by: int | None
     created_at: datetime
     section_count: int = 0
+    chunk_count: int = 0
+    embedded_count: int = 0  # chunks that have an embedding
 
 
 class DocumentRead(DocumentSummary):
     sections: list[SectionRead]
+    # Only set by upload: why embedding failed (the chunks are stored anyway).
+    embedding_error: str | None = None
+
+
+class IndexRead(BaseModel):
+    document_id: int
+    chunk_count: int
+    embedded_count: int
+    embedding_model: str | None
+    embedding_error: str | None
+
+
+class DocumentSearchRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=5, ge=1, le=50)
+    document_ids: list[int] | None = Field(default=None, max_length=1000)
+    # Must be the same target/model that embedded the documents (default AI_EMBED_TARGET).
+    target: str | None = None
+    model: str | None = None
+
+    @field_validator("query")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        return value
+
+
+class DocumentSearchHit(BaseModel):
+    chunk_id: int
+    document_id: int
+    document_title: str
+    section_id: int
+    section_label: str | None
+    metadata: dict
+    text: str
+    distance: float  # cosine distance, 0 = same direction
+    score: float  # 1 - distance
 
 
 # ---------- AI ----------

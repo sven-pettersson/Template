@@ -54,6 +54,22 @@ def get_settings() -> Settings:
     )
 
 
+# ---------- chunking ----------
+
+
+@dataclass(frozen=True)
+class ChunkSettings:
+    size: int  # max characters per chunk
+    overlap: int  # characters repeated at the start of the next chunk
+
+
+def get_chunk_settings() -> ChunkSettings:
+    """CHUNK_SIZE (default 1000, min 100) and CHUNK_OVERLAP (default 150, < size)."""
+    size = env_int("CHUNK_SIZE", 1000, minimum=100)
+    overlap = env_int("CHUNK_OVERLAP", 150, minimum=0)
+    return ChunkSettings(size=size, overlap=min(overlap, size // 2))
+
+
 # ---------- AI ----------
 # Each AI target (e.g. "external", "local") is a provider type + model + optional
 # URL/key. Switching provider is a settings change only. See docs/ai.md.

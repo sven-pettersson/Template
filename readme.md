@@ -274,8 +274,10 @@ Tjänsterna når varandra via sina namn på Compose-nätverket (t.ex. `db:5432` 
   | POST | `/api/auth/logout` | Avsluta sessionen |
   | GET | `/api/auth/me` | Den inloggade användaren |
   | GET, POST | `/api/users` | Lista och skapa användare (admin) |
-  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner. 409 om samma fil redan finns |
-  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner |
+  | POST | `/api/documents` | Ladda upp en PDF, `.txt` eller `.md` (`file`) och spara den som dokument med sektioner, chunkar och embeddings. 409 om samma fil redan finns |
+  | POST | `/api/documents/search` | Semantisk sökning (`query`, `limit`, `document_ids`) med pgvector. Ger chunkar med dokument, sida och score |
+  | POST | `/api/documents/{id}/index` | Chunka och embedda ett dokument igen |
+  | GET | `/api/documents` | Lista dokument (utan text) med antal sektioner, chunkar och embeddings |
   | GET, DELETE | `/api/documents/{id}` | Ett dokument med sektioner, respektive radera det |
   | POST | `/api/pdf/extract` | Ladda upp en PDF (`file`) och få texten per sida. Inget sparas. 413 om filen är större än `PDF_MAX_MB`, 415 om den inte är en PDF, 422 om den är krypterad eller trasig |
   | GET | `/api/ai/targets` | Konfigurerade AI-targets (utan nycklar). Se [docs/ai.md](docs/ai.md) |
@@ -307,10 +309,12 @@ Uppladdade filer sparas generiskt, alltså inte knutet till PDF, så att samma s
 |---|---|
 | `documents` | Ett rad per källa: `source_type` (`pdf`, `text` eller `markdown`), `title`, `filename`, `mime_type`, `size_bytes`, `sha256` (unik, så att samma fil inte sparas två gånger), `metadata` (JSONB, till exempel `page_count` och `author`), `created_by` och `created_at` |
 | `document_sections` | Källans naturliga delar i ordning: `position`, `kind` (`page` för PDF, `body` för text), `label` (till exempel "Page 3"), `text`, `metadata` (JSONB, till exempel `{"page": 3}`) och `char_count` |
+| `document_chunks` | Sektionerna delade i bitar om högst `CHUNK_SIZE` tecken: `section_id`, `position`, `text`, `char_start` och `char_end`, sektionens `metadata`, `embedding vector(DOCUMENT_EMBEDDING_DIM)` med HNSW-index, och `embedding_model` |
 
 - **Ny filtyp:** lägg till en detektor och en extraktor i `EXTRACTORS` i `code/backend/app/extractors.py`. Databasen och API:t ändras inte.
-- **Nästa steg:** tabellen `document_chunks` (text och `embedding vector`) byggs från sektionerna. Varje chunk kan då spåras till dokument och sida, vilket ger källhänvisningar när texten används i promptar.
-- Frontend har fliken **Documents** för att ladda upp, visa och ta bort dokument.
+- **Chunkning och embeddings:** sker automatiskt vid uppladdning (`chunking.py`, `indexing.py`) via `AI_EMBED_TARGET`, som standard Ollama `nomic-embed-text`. Sökningen görs i databasen med pgvector (cosinusavstånd). Se [docs/ai.md](docs/ai.md#embeddings-och-dokumentsökning).
+- **Nästa steg:** RAG, där de bästa träffarna läggs in i prompten med dokument och sida som källa.
+- Frontend har fliken **Documents** för att ladda upp, söka, indexera, visa och ta bort dokument.
 
 ## AI
 
@@ -333,6 +337,8 @@ Läses från `.env` i roten (se `.env.example`). Alla har standardvärden.
 | `POSTGRES_PASSWORD` | `app` | Databaslösenord. Byt utanför lokal utveckling |
 | `POSTGRES_DB` | `app` | Databasnamn |
 | `EMBEDDING_DIM` | `3` | Längd på vektorn i `items.embedding` |
+| `DOCUMENT_EMBEDDING_DIM` | `768` | Längd på vektorn i `document_chunks.embedding`. Måste stämma med embedding-modellen |
+| `CHUNK_SIZE`, `CHUNK_OVERLAP` | `1000`, `150` | Tecken per chunk och överlapp mellan chunkar |
 | `DB_PORT` | `5432` | Port på värden för databasen |
 | `BACKEND_PORT` | `8000` | Port på värden för backend |
 | `FRONTEND_PORT` | `3000` | Port på värden för frontend |

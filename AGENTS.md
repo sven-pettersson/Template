@@ -15,6 +15,7 @@ En minimal fullstack-mall att bygga vidare på: React-frontend, FastAPI-backend 
 - AI: anropa alltid via `get_ai_router()` i `app/ai/` (target, modell och GPU per anrop), aldrig direkt mot en SDK eller ett HTTP-API. Leverantörer ställs in med `AI_*` i `.env`. Nya providertyper registreras i `app/ai/registry.py`. Se `docs/ai.md`. Tester får aldrig göra riktiga AI-anrop.
 - Textrensning: använd `normalize_text` (flerradig text) och `normalize_line` (titlar, etiketter) i `app/textclean.py` för all text från externa källor. Skriv ingen egen rensning.
 - Dokument: `extractors.py` gör om en fil till dokument och sektioner (`documents`, `document_sections`). En ny filtyp läggs till i `EXTRACTORS` där, och lagringen är generisk.
+- Chunkning och embeddings: dela text med `chunk_text`/`chunk_sections` i `chunking.py` och indexera med `index_document` i `indexing.py` (skriver `document_chunks`). Vektorsökning görs i SQL med pgvector (`cosine_distance`), inte i Python. Testerna använder `FakeEmbedRouter` i `code/tests/embedding_fakes.py`.
 - `code/frontend/` – React-appen (`src/`), Dockerfile och `nginx.conf`
 - `code/tests/` – tester (pytest hittar modulerna i `libs/`, `settings/` och `backend/` via `pyproject.toml`)
 - `.claude/` – projektets Claude Code-skills och `scripts/stack.py`
