@@ -5,3 +5,6 @@ __pycache__/
 node_modules/
 dist/
 backups/
+# Local root certificates for TLS inspection (stack.py certs)
+certs/
+docker-compose.override.yml

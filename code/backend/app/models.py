@@ -3,8 +3,8 @@
 from datetime import UTC, datetime
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Boolean, Computed, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import DOCUMENT_EMBEDDING_DIM, EMBEDDING_DIM, Base
@@ -115,8 +115,14 @@ class DocumentSection(Base):
     document: Mapped[Document] = relationship(back_populates="sections")
 
 
+# Full-text index of a chunk (hybrid search, app/retrieval.py). 'english' gives
+# stemming and stop words. A generated column: PostgreSQL keeps it up to date.
+SEARCH_VECTOR_SQL = "to_tsvector('english', coalesce(context, '') || ' ' || text)"
+
+
 class DocumentChunk(Base):
-    """A piece of one section with its embedding. Searched with pgvector."""
+    """A piece of one section with its embedding. Searched with pgvector and
+    full-text search (hybrid)."""
 
     __tablename__ = "document_chunks"
     __table_args__ = (
@@ -128,6 +134,7 @@ class DocumentChunk(Base):
             postgresql_using="hnsw",
             postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
+        Index("ix_document_chunks_search_vector", "search_vector", postgresql_using="gin"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -143,6 +150,10 @@ class DocumentChunk(Base):
     char_start: Mapped[int] = mapped_column(Integer)  # offsets in the section text
     char_end: Mapped[int] = mapped_column(Integer)
     meta: Mapped[dict] = mapped_column("metadata", JSONB, default=dict)
+    # Document title, page and (AI chunks) title/summary: embedded and searched
+    # together with the text, but `text` stays the original source text.
+    context: Mapped[str] = mapped_column(Text, default="", server_default="")
+    search_vector: Mapped[str | None] = mapped_column(TSVECTOR, Computed(SEARCH_VECTOR_SQL, persisted=True))
     # NULL until embedded (e.g. if the embedding model was not reachable).
     embedding: Mapped[list[float] | None] = mapped_column(
         Vector(DOCUMENT_EMBEDDING_DIM), default=None

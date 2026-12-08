@@ -48,6 +48,12 @@ class AIRouter:
             return provider.embed(texts, model=model, gpu=gpu)
         return provider.embed(texts, model=model)
 
+    def embed_model(self, target: str | None = None, model: str | None = None) -> str:
+        """Name of the model embed() uses with these arguments (to pick text prefixes)."""
+        if model:
+            return model
+        return self.provider(target or self.settings.embed_target).settings.embed_model
+
     def targets(self) -> list[dict]:
         """Public description of every target. Never includes keys."""
         return [

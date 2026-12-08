@@ -33,7 +33,32 @@ def init_db() -> None:
     with engine.begin() as connection:
         connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(engine)
+    _add_search_columns()
     _warn_on_dimension_mismatch()
+
+
+def _add_search_columns() -> None:
+    """create_all never alters an existing table: add the hybrid-search columns
+    to a document_chunks table created before they existed."""
+    from app.models import SEARCH_VECTOR_SQL  # imported here: models imports db
+
+    with engine.connect() as connection:
+        # ALTER TABLE takes an exclusive lock even with IF NOT EXISTS, so only run it when needed.
+        has_index = connection.scalar(text("SELECT to_regclass('ix_document_chunks_search_vector') IS NOT NULL"))
+    if has_index:
+        return
+    with engine.begin() as connection:
+        connection.execute(text(
+            "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS context text NOT NULL DEFAULT ''"
+        ))
+        connection.execute(text(
+            "ALTER TABLE document_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector "
+            f"GENERATED ALWAYS AS ({SEARCH_VECTOR_SQL}) STORED"
+        ))
+        connection.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_document_chunks_search_vector "
+            "ON document_chunks USING gin (search_vector)"
+        ))
 
 
 def _warn_on_dimension_mismatch() -> None:

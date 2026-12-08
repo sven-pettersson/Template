@@ -5,6 +5,7 @@ import pytest
 from app.ai import ProviderError, TargetNotConfiguredError, UnknownTargetError, get_ai_router
 from app.main import app
 from embedding_fakes import FakeEmbedRouter
+from test_ai_chunking import units
 
 
 def upload(client, text: str, filename: str, **kwargs):
@@ -91,8 +92,8 @@ def test_search_without_embedded_chunks_is_empty(db_client, fake_ai):
 @pytest.mark.parametrize(
     "body",
     [{}, {"query": ""}, {"query": "   "}, {"query": "x" * 2001}, {"query": "a", "limit": 0},
-     {"query": "a", "limit": 51}, {"query": "a", "document_ids": ["x"]}],
-    ids=["missing", "empty", "blank", "too-long", "limit-0", "limit-51", "bad-ids"],
+     {"query": "a", "limit": 51}, {"query": "a", "document_ids": ["x"]}, {"query": "a", "mode": "magic"}],
+    ids=["missing", "empty", "blank", "too-long", "limit-0", "limit-51", "bad-ids", "bad-mode"],
 )
 def test_invalid_search_gives_422(db_client, fake_ai, body):
     assert search(db_client, **body).status_code == 422
@@ -126,7 +127,8 @@ def test_reindex_embeds_a_document_that_failed_before(db_client):
     response = db_client.post(f"/api/documents/{created['id']}/index")
     assert response.status_code == 200
     assert response.json() == {"document_id": created["id"], "chunk_count": 1, "embedded_count": 1,
-                               "embedding_model": "fake-embed", "embedding_error": None}
+                               "embedding_model": "fake-embed", "embedding_error": None,
+                               "chunking": "fixed", "chunking_model": None, "chunking_warning": None}
     assert search(db_client, query="apple").json()[0]["document_id"] == created["id"]
 
 
@@ -139,3 +141,50 @@ def test_search_and_index_require_token_when_auth_is_on(db_client, fake_ai, make
     assert db_client.post("/api/documents/1/index").status_code == 401
     make_user("a@example.com")
     assert search(db_client, query="apple", headers=login("a@example.com")).status_code == 200
+
+
+def test_text_mode_finds_an_exact_word_the_vectors_miss(db_client, library):
+    zebra = upload(db_client, "Zebra crossings are painted white.", "zebra.txt").json()
+    hits = search(db_client, query="zebra", mode="text").json()
+    assert [h["document_id"] for h in hits] == [zebra["id"]]  # only chunks that contain the word
+    assert hits[0]["context"] == "zebra – " or hits[0]["context"].startswith("zebra")
+
+
+def test_hybrid_ranks_the_exact_word_first_and_returns_all_candidates(db_client, library):
+    zebra = upload(db_client, "Zebra crossings are painted white.", "zebra.txt").json()
+    hits = search(db_client, query="zebra", mode="hybrid").json()
+    assert hits[0]["document_id"] == zebra["id"]  # the vectors tie; the text match decides
+    assert len(hits) == 4
+    assert [h["rank"] for h in hits] == sorted((h["rank"] for h in hits), reverse=True)
+
+
+def test_vector_mode_ranks_by_distance_only(db_client, library):
+    hits = search(db_client, query="apple", mode="vector").json()
+    assert hits[0]["document_id"] == library["apple"]["id"]
+    assert [h["distance"] for h in hits] == sorted(h["distance"] for h in hits)
+
+
+@pytest.mark.parametrize("query", ["apple & | ! ( ) :* <-> 'x'", "?!", "a"])
+def test_query_syntax_characters_are_safe(db_client, library, query):
+    for mode in ("text", "hybrid"):
+        assert search(db_client, query=query, mode=mode).status_code == 200
+
+
+def test_index_with_ai_chunking(db_client, fake_ai):
+    created = upload(db_client, "Setup. Take 17 coins. Loans. Take 30 apple coins.", "rules.txt").json()
+    fake_ai.answer = units("Setup. Take 17", "Loans. Take 30")
+    response = db_client.post(f"/api/documents/{created['id']}/index?chunking=rulebook")
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["chunking"], body["chunking_model"], body["chunk_count"]) == ("rulebook", "fake-chat", 2)
+    hit = search(db_client, query="apple").json()[0]
+    assert hit["text"] == "Loans. Take 30 apple coins."
+    assert hit["metadata"]["title"] == "T1"
+    assert "About Loans. Take 30" in hit["context"]
+    detail = db_client.get(f"/api/documents/{created['id']}").json()
+    assert detail["metadata"]["chunking"]["strategy"] == "rulebook"
+
+
+def test_index_with_unknown_chunking_gives_422(db_client, fake_ai):
+    created = upload(db_client, "An apple a day.", "a.txt").json()
+    assert db_client.post(f"/api/documents/{created['id']}/index?chunking=magic").status_code == 422
