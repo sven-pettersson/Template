@@ -27,6 +27,10 @@ FEATURE_ENV = (
     "PDF_MAX_MB",
     "CHUNK_SIZE",
     "CHUNK_OVERLAP",
+    "AI_CHUNK_TARGET",
+    "AI_CHUNK_MODEL",
+    "AI_CHUNK_WINDOW_CHARS",
+    "AI_CHUNK_MAX_CHARS",
 )
 
 
@@ -44,7 +48,7 @@ class NoAIRouter:
     def _fail(self, *args, **kwargs):
         raise TargetNotConfiguredError("AI is disabled in tests")
 
-    chat = embed = _fail
+    chat = embed = embed_model = _fail
 
     def targets(self):
         return []

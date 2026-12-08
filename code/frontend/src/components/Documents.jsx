@@ -3,7 +3,8 @@ import { deleteJson, getJson, postForm, postJson } from "../api.js";
 
 // Upload documents (PDF, .txt, .md). Each is stored as a document with sections
 // (one per PDF page), split into chunks with embeddings, and can be searched
-// semantically. Same pattern as Items.jsx.
+// semantically or asked a question (RAG: an answer with numbered sources).
+// Same pattern as Items.jsx.
 export default function Documents() {
   const [documents, setDocuments] = useState([]);
   const [open, setOpen] = useState(null); // full document with sections
@@ -12,7 +13,9 @@ export default function Documents() {
   const [notice, setNotice] = useState("");
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState(null);
+  const [answer, setAnswer] = useState(null); // { answer, sources, model }
   const [searching, setSearching] = useState(false);
+  const [indexing, setIndexing] = useState(null); // id of the document being indexed
   const fileInput = useRef(null);
 
   const load = () => getJson("/api/documents").then(setDocuments).catch((e) => setError(e.message));
@@ -26,6 +29,7 @@ export default function Documents() {
     const file = fileInput.current?.files?.[0];
     if (!file) return;
     setError("");
+    setNotice("");
     setBusy(true);
     try {
       const form = new FormData();
@@ -50,6 +54,7 @@ export default function Documents() {
     setError("");
     setSearching(true);
     try {
+      setAnswer(null);
       setHits(await postJson("/api/documents/search", { query, limit: 5 }));
     } catch (e) {
       setError(e.message);
@@ -58,19 +63,48 @@ export default function Documents() {
     }
   }
 
-  async function reindex(doc) {
+  async function ask() {
+    if (!query.trim()) return;
     setError("");
-    setNotice("");
+    setSearching(true);
     try {
-      const result = await postJson(`/api/documents/${doc.id}/index`, {});
+      setHits(null);
+      setAnswer(await postJson("/api/documents/ask", { question: query, limit: 5 }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSearching(false);
+    }
+  }
+
+  // chunking: "fixed" (by length, free) or "rulebook" (an external AI model splits
+  // the text into rules/topics; sends the text to that model and costs a little).
+  async function reindex(doc, chunking = "fixed") {
+    if (
+      chunking === "rulebook" &&
+      !window.confirm(
+        `AI chunking sends the text of "${doc.title}" to the external AI model (AI_CHUNK_TARGET). ` +
+          "It costs roughly 1 öre per page with gpt-4.1-mini. Continue?",
+      )
+    )
+      return;
+    setError("");
+    setNotice(chunking === "rulebook" ? `"${doc.title}": AI chunking, this can take a minute...` : "");
+    setIndexing(doc.id);
+    try {
+      const result = await postJson(`/api/documents/${doc.id}/index?chunking=${chunking}`, {});
+      const how = result.chunking === "rulebook" ? `AI chunks (${result.chunking_model})` : "fixed chunks";
+      const warning = result.chunking_warning ? ` Warning: ${result.chunking_warning}` : "";
       setNotice(
         result.embedding_error
-          ? `"${doc.title}": ${result.chunk_count} chunks, not embedded: ${result.embedding_error}`
-          : `"${doc.title}": ${result.embedded_count} chunks embedded with ${result.embedding_model}.`,
+          ? `"${doc.title}": ${result.chunk_count} ${how}, not embedded: ${result.embedding_error}${warning}`
+          : `"${doc.title}": ${result.embedded_count} ${how} embedded with ${result.embedding_model}.${warning}`,
       );
       await load();
     } catch (e) {
       setError(e.message);
+    } finally {
+      setIndexing(null);
     }
   }
 
@@ -108,12 +142,15 @@ export default function Documents() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search the documents..."
+          placeholder="Search or ask the documents..."
           required
           style={{ flex: 1 }}
         />
         <button type="submit" disabled={searching}>
-          {searching ? "Searching..." : "Search"}
+          {searching ? "Working..." : "Search"}
+        </button>
+        <button type="button" onClick={ask} disabled={searching}>
+          Ask
         </button>
       </form>
       {error && <p style={{ color: "#b00020" }}>{error}</p>}
@@ -121,20 +158,19 @@ export default function Documents() {
       {hits && (
         <div style={{ marginBottom: "1rem" }}>
           <h3>Results</h3>
-          {hits.length === 0 ? (
-            <p>No matches (are the documents embedded?).</p>
-          ) : (
-            <ol>
-              {hits.map((hit) => (
-                <li key={hit.chunk_id} style={{ marginBottom: "0.5rem" }}>
-                  <strong>{hit.document_title}</strong>
-                  {hit.section_label && <> – {hit.section_label}</>} (score {hit.score.toFixed(3)})
-                  <div style={{ whiteSpace: "pre-wrap", background: "#f5f5f5", padding: "0.5rem" }}>
-                    {hit.text.length > 400 ? `${hit.text.slice(0, 400)}...` : hit.text}
-                  </div>
-                </li>
-              ))}
-            </ol>
+          {hits.length === 0 ? <p>No matches (are the documents embedded?).</p> : <HitList hits={hits} />}
+        </div>
+      )}
+      {answer && (
+        <div style={{ marginBottom: "1rem" }}>
+          <h3>Answer</h3>
+          <p style={{ whiteSpace: "pre-wrap" }}>{answer.answer}</p>
+          {answer.model && <p style={{ color: "#666" }}>Model: {answer.model}</p>}
+          {answer.sources.length > 0 && (
+            <>
+              <h4>Sources</h4>
+              <HitList hits={answer.sources} />
+            </>
           )}
         </div>
       )}
@@ -145,13 +181,17 @@ export default function Documents() {
           {documents.map((doc) => (
             <li key={doc.id} style={{ marginBottom: "0.5rem" }}>
               <strong>{doc.title}</strong> ({doc.source_type}, {doc.section_count} sections,{" "}
-              {doc.embedded_count}/{doc.chunk_count} chunks embedded,{" "}
+              {doc.embedded_count}/{doc.chunk_count} {doc.metadata?.chunking?.strategy === "rulebook" ? "AI " : ""}chunks
+              embedded,{" "}
               {new Date(doc.created_at).toLocaleString()}){" "}
               <button type="button" onClick={() => toggle(doc)}>
                 {open?.id === doc.id ? "Hide" : "Show"}
               </button>{" "}
-              <button type="button" onClick={() => reindex(doc)}>
+              <button type="button" onClick={() => reindex(doc)} disabled={indexing === doc.id}>
                 Index
+              </button>{" "}
+              <button type="button" onClick={() => reindex(doc, "rulebook")} disabled={indexing === doc.id}>
+                AI index
               </button>{" "}
               <button type="button" onClick={() => remove(doc)}>
                 Delete
@@ -173,5 +213,30 @@ export default function Documents() {
         </ul>
       )}
     </section>
+  );
+}
+
+// Numbered list of search hits; the numbers match [1], [2] in an answer.
+function HitList({ hits }) {
+  return (
+    <ol>
+      {hits.map((hit) => (
+        <li key={hit.chunk_id} style={{ marginBottom: "0.5rem" }}>
+          <strong>{hit.document_title}</strong>
+          {hit.section_label && <> – {hit.section_label}</>}
+          {hit.metadata?.title && (
+            <>
+              {" "}
+              – <em>{[hit.metadata.rule_id, hit.metadata.title].filter(Boolean).join(" ")}</em>
+            </>
+          )}{" "}
+          (score {hit.score.toFixed(3)})
+          {hit.metadata?.summary && <div style={{ color: "#555" }}>{hit.metadata.summary}</div>}
+          <div style={{ whiteSpace: "pre-wrap", background: "#f5f5f5", padding: "0.5rem" }}>
+            {hit.text.length > 400 ? `${hit.text.slice(0, 400)}...` : hit.text}
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }

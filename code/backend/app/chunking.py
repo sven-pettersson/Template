@@ -28,9 +28,10 @@ class TextChunk:
 class SectionChunk:
     section_id: int
     text: str
-    start: int
-    end: int
+    start: int  # offset in the section text
+    end: int  # offset in the section text (the end section's, for AI chunks over a page break)
     metadata: dict = field(default_factory=dict)
+    context: str = ""  # embedded before the text (app.embedtext), never shown as source text
 
 
 def _skip_space(text: str, pos: int) -> int:

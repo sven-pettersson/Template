@@ -10,6 +10,7 @@ from app.ai import ProviderError  # noqa: E402
 from app.indexing import EMBED_BATCH_SIZE, index_document  # noqa: E402
 from app.models import Document, DocumentChunk, DocumentSection  # noqa: E402
 from embedding_fakes import FakeEmbedRouter, fake_vector  # noqa: E402
+from test_ai_chunking import units  # noqa: E402
 
 
 def make_document(db, texts, sha="a" * 64):
@@ -108,3 +109,48 @@ def test_deleting_the_document_deletes_its_chunks(db_session):
     db_session.delete(document)
     db_session.commit()
     assert db_session.scalar(select(func.count()).select_from(DocumentChunk)) == 0
+
+
+def test_embeds_prefix_and_context_but_stores_only_the_text(db_session):
+    document = make_document(db_session, ["About an apple."])
+    ai = FakeEmbedRouter(model="nomic-embed-text")
+    index_document(db_session, document, ai)
+    assert ai.calls[0][0] == ["search_document: Doc – Page 1\n\nAbout an apple."]
+    (chunk,) = chunks_of(db_session, document)
+    assert (chunk.text, chunk.context) == ("About an apple.", "Doc – Page 1")
+
+
+def test_fixed_strategy_is_saved_on_the_document(db_session):
+    document = make_document(db_session, ["About an apple."])
+    result = index_document(db_session, document, FakeEmbedRouter())
+    assert (result.chunking, result.chunking_model, result.chunking_warning) == ("fixed", None, None)
+    db_session.refresh(document)
+    assert document.meta["chunking"] == {"strategy": "fixed", "model": None, "warning": None}
+
+
+def test_rulebook_strategy_uses_the_ai_units(db_session):
+    document = make_document(db_session, ["Setup. Take 17 coins.", "Loans. Take 30 coins."])
+    ai = FakeEmbedRouter(answer=units("Setup. Take 17", "Loans. Take 30"))
+    result = index_document(db_session, document, ai, "rulebook")
+    assert (result.chunking, result.chunking_model, result.chunking_warning) == ("rulebook", "fake-chat", None)
+    chunks = chunks_of(db_session, document)
+    assert [c.text for c in chunks] == ["Setup. Take 17 coins.", "Loans. Take 30 coins."]
+    assert chunks[1].meta["title"] == "T1" and chunks[1].meta["pages"] == [2]
+    assert chunks[1].context.startswith("Doc – Page 2\nT1\nAbout Loans. Take 30")
+    assert all(c.embedding is not None for c in chunks)
+    db_session.refresh(document)
+    assert document.meta["chunking"]["strategy"] == "rulebook"
+
+
+def test_rulebook_falls_back_to_fixed_when_the_ai_answer_is_unusable(db_session):
+    document = make_document(db_session, ["About an apple."])
+    result = index_document(db_session, document, FakeEmbedRouter(answer="no json"), "rulebook")
+    assert result.chunking == "fixed"
+    assert result.chunking_warning.startswith("AI chunking failed, fixed chunking used instead")
+    assert result.embedded_count == 1
+
+
+def test_unknown_strategy_is_refused(db_session):
+    document = make_document(db_session, ["About an apple."])
+    with pytest.raises(ValueError):
+        index_document(db_session, document, FakeEmbedRouter(), "magic")

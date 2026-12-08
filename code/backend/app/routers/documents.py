@@ -1,28 +1,35 @@
 """Upload documents (PDF, text, Markdown), store them as document + sections +
-chunks with embeddings, and search them semantically (pgvector)."""
+chunks with embeddings, search them semantically (pgvector) and answer
+questions from them (RAG)."""
 
 import hashlib
 import logging
 
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from typing import Literal
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.ai import (
+    AIError,
     AIRouter,
     CapabilityNotSupportedError,
-    ProviderError,
     TargetNotConfiguredError,
     UnknownTargetError,
     get_ai_router,
 )
+from app.answering import answer_question
 from app.auth import require_login
 from app.db import get_db
 from app.extractors import UnsupportedTypeError, extract
-from app.indexing import EmbeddingMismatchError, check_dimensions, index_document
+from app.indexing import EmbeddingMismatchError, index_document
 from app.models import Document, DocumentChunk, DocumentSection, User
 from app.pdf import EncryptedPdfError, InvalidPdfError
+from app.retrieval import search_chunks
 from app.schemas import (
+    DocumentAnswer,
+    DocumentAskRequest,
     DocumentRead,
     DocumentSearchHit,
     DocumentSearchRequest,
@@ -33,6 +40,16 @@ from app.uploads import read_upload
 
 router = APIRouter(prefix="/api/documents", tags=["documents"])
 log = logging.getLogger(__name__)
+
+
+def _ai_http_error(error: AIError) -> HTTPException:
+    """422 for a bad choice of target/model, 503 if not configured, 502 otherwise."""
+    if isinstance(error, (UnknownTargetError, CapabilityNotSupportedError, EmbeddingMismatchError)):
+        return HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error))
+    if isinstance(error, TargetNotConfiguredError):
+        return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error))
+    log.warning("AI call failed: %s", error, exc_info=error.__cause__)
+    return HTTPException(status.HTTP_502_BAD_GATEWAY, str(error))
 
 
 def _chunk_counts(db: Session, document_ids: list[int]) -> dict[int, tuple[int, int]]:
@@ -129,58 +146,60 @@ def search_documents(
     Only chunks embedded by the same model as the query are compared.
     """
     try:
-        embedded = ai.embed([payload.query], target=payload.target, model=payload.model)
-        check_dimensions(embedded.model, embedded.dimensions)
-    except (UnknownTargetError, CapabilityNotSupportedError, EmbeddingMismatchError) as error:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
-    except TargetNotConfiguredError as error:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
-    except ProviderError as error:
-        log.warning("Embedding the search query failed: %s", error, exc_info=error.__cause__)
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from error
-
-    distance = DocumentChunk.embedding.cosine_distance(embedded.vectors[0]).label("distance")
-    query = (
-        select(DocumentChunk, Document.title, DocumentSection.label, distance)
-        .join(Document, Document.id == DocumentChunk.document_id)
-        .join(DocumentSection, DocumentSection.id == DocumentChunk.section_id)
-        .where(DocumentChunk.embedding.is_not(None), DocumentChunk.embedding_model == embedded.model)
-        .order_by(distance)
-        .limit(payload.limit)
-    )
-    if payload.document_ids is not None:
-        query = query.where(DocumentChunk.document_id.in_(payload.document_ids))
-    return [
-        DocumentSearchHit(
-            chunk_id=chunk.id,
-            document_id=chunk.document_id,
-            document_title=title,
-            section_id=chunk.section_id,
-            section_label=label,
-            metadata=chunk.meta,
-            text=chunk.text,
-            distance=dist,
-            score=1 - dist,
+        return search_chunks(
+            db, ai, payload.query, payload.limit, payload.document_ids, payload.target, payload.model,
+            payload.mode,
         )
-        for chunk, title, label, dist in db.execute(query).all()
-    ]
+    except AIError as error:
+        raise _ai_http_error(error) from error
+
+
+@router.post("/ask", response_model=DocumentAnswer)
+def ask_documents(
+    payload: DocumentAskRequest,
+    db: Session = Depends(get_db),
+    ai: AIRouter = Depends(get_ai_router),
+):
+    """Answer a question from the documents (RAG): search the closest chunks,
+    give them to the chat model as numbered sources, and return the answer
+    with the sources. [1] in the answer is sources[0]."""
+    try:
+        result = answer_question(
+            db, ai, payload.question, payload.limit, payload.document_ids,
+            target=payload.target, model=payload.model,
+            embed_target=payload.embed_target, embed_model=payload.embed_model,
+            search_mode=payload.search_mode,
+        )
+    except AIError as error:
+        raise _ai_http_error(error) from error
+    return DocumentAnswer(
+        answer=result.answer, sources=result.sources, model=result.model, target=result.target
+    )
 
 
 @router.post("/{document_id}/index", response_model=IndexRead)
 def reindex_document(
     document_id: int,
+    chunking: Literal["fixed", "rulebook"] = Query(
+        "fixed",
+        description="fixed: by length (free). rulebook: an AI model (AI_CHUNK_TARGET) splits the "
+        "text into rules/topics with title and summary. Sends the text to that model and costs money.",
+    ),
     db: Session = Depends(get_db),
     ai: AIRouter = Depends(get_ai_router),
 ):
-    """Chunk the document again and embed the chunks, e.g. after changing model
-    or when the embedding model was not reachable during upload."""
-    result = index_document(db, _load(db, document_id), ai)
+    """Chunk the document again and embed the chunks, e.g. after changing model,
+    when the embedding model was not reachable during upload, or to use AI chunking."""
+    result = index_document(db, _load(db, document_id), ai, chunking)
     return IndexRead(
         document_id=document_id,
         chunk_count=result.chunk_count,
         embedded_count=result.embedded_count,
         embedding_model=result.embedding_model,
         embedding_error=result.error,
+        chunking=result.chunking,
+        chunking_model=result.chunking_model,
+        chunking_warning=result.chunking_warning,
     )
 
 

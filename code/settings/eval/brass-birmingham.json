@@ -1,0 +1,222 @@
+{
+  "document": "Brass: Birmingham Rulebook (7 pages)",
+  "notes": "evidence: exact phrases from the rulebook (whitespace and case ignored); a search hit counts only if its text contains one. expected_pages: where the answer is. keywords: each must appear in a good answer (case-insensitive); 'a|b' means a or b.",
+  "questions": [
+    {
+      "question": "What happens at the end of the Canal Era?",
+      "expected_pages": [
+        4
+      ],
+      "keywords": [
+        "level 1",
+        "beer",
+        "shuffle"
+      ],
+      "evidence": [
+        "Remove all level 1",
+        "Reset Merchant Beer"
+      ]
+    },
+    {
+      "question": "How do I take a loan and what does it cost?",
+      "expected_pages": [
+        6,
+        4
+      ],
+      "keywords": [
+        "30",
+        "income"
+      ],
+      "evidence": [
+        "Income Marker 3 income levels"
+      ]
+    },
+    {
+      "question": "How much does it cost to build a rail link?",
+      "expected_pages": [
+        6
+      ],
+      "keywords": [
+        "5",
+        "coal"
+      ],
+      "evidence": [
+        "build 1 rail Link for"
+      ]
+    },
+    {
+      "question": "How many canal Links can I place with one Network action?",
+      "expected_pages": [
+        6,
+        7
+      ],
+      "keywords": [
+        "1|one",
+        "3"
+      ],
+      "evidence": [
+        "maximum of 1 canal Link",
+        "only 1 canal Link"
+      ]
+    },
+    {
+      "question": "When is a Coal Mine flipped?",
+      "expected_pages": [
+        5
+      ],
+      "keywords": [
+        "last"
+      ],
+      "evidence": [
+        "Flipped when the last resource"
+      ]
+    },
+    {
+      "question": "Where must coal be consumed from?",
+      "expected_pages": [
+        5
+      ],
+      "keywords": [
+        "closest",
+        "market"
+      ],
+      "evidence": [
+        "The closest (fewest Link tiles distant)"
+      ]
+    },
+    {
+      "question": "Do I need a connection to an Iron Works to consume iron?",
+      "expected_pages": [
+        5,
+        7
+      ],
+      "keywords": [
+        "not|no"
+      ],
+      "evidence": [
+        "does not need a connection to a source of iron",
+        "consume coal (but not iron)"
+      ]
+    },
+    {
+      "question": "What bonus does the Oxford merchant give?",
+      "expected_pages": [
+        6
+      ],
+      "keywords": [
+        "income",
+        "2|two"
+      ],
+      "evidence": [
+        "Income (Oxford)"
+      ]
+    },
+    {
+      "question": "How is turn order decided for the next round?",
+      "expected_pages": [
+        4
+      ],
+      "keywords": [
+        "least",
+        "spent|spend"
+      ],
+      "evidence": [
+        "spent the least money"
+      ]
+    },
+    {
+      "question": "How much money does each player start with?",
+      "expected_pages": [
+        3
+      ],
+      "keywords": [
+        "17"
+      ],
+      "evidence": [
+        "17 from the Bank"
+      ]
+    },
+    {
+      "question": "How many actions does each player take in the first round of the Canal Era?",
+      "expected_pages": [
+        4
+      ],
+      "keywords": [
+        "1|one"
+      ],
+      "evidence": [
+        "each player performs only 1"
+      ]
+    },
+    {
+      "question": "Can I overbuild another player's industry tile?",
+      "expected_pages": [
+        6,
+        7
+      ],
+      "keywords": [
+        "coal",
+        "iron"
+      ],
+      "evidence": [
+        "Overbuild only a Coal Mine",
+        "Coal Mines/Iron Works, but only when"
+      ]
+    },
+    {
+      "question": "What happens if I cannot pay my negative income?",
+      "expected_pages": [
+        4
+      ],
+      "keywords": [
+        "remove",
+        "half"
+      ],
+      "evidence": [
+        "If you have a shortfall"
+      ]
+    },
+    {
+      "question": "How can I build on a Farm Brewery?",
+      "expected_pages": [
+        5
+      ],
+      "keywords": [
+        "brewery",
+        "wild"
+      ],
+      "evidence": [
+        "these are Farm Breweries"
+      ]
+    },
+    {
+      "question": "Vad krävs för att sälja bomull?",
+      "expected_pages": [
+        6,
+        7
+      ],
+      "keywords": [
+        "öl|beer",
+        "handlare|merchant"
+      ],
+      "evidence": [
+        "Connection to a Merchant tile",
+        "sell cotton, manufactured goods"
+      ]
+    },
+    {
+      "question": "Hur fungerar Scout-handlingen?",
+      "expected_pages": [
+        6,
+        4
+      ],
+      "keywords": [
+        "wild|joker"
+      ],
+      "evidence": [
+        "Take 1 Wild Location and 1 Wild",
+        "them with 1 Wild Industry"
+      ]
+    }
+  ]
+}

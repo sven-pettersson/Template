@@ -70,6 +70,25 @@ def get_chunk_settings() -> ChunkSettings:
     return ChunkSettings(size=size, overlap=min(overlap, size // 2))
 
 
+@dataclass(frozen=True)
+class AIChunkSettings:
+    target: str  # AI target that analyses the text (chunking=rulebook)
+    model: str  # "" = the target's default model
+    window_chars: int  # characters sent per AI call
+    max_chars: int  # longer documents fall back to fixed chunking (cost limit)
+
+
+def get_ai_chunk_settings() -> AIChunkSettings:
+    """AI_CHUNK_TARGET (default external), AI_CHUNK_MODEL, AI_CHUNK_WINDOW_CHARS
+    (default 12000) and AI_CHUNK_MAX_CHARS (default 400000)."""
+    return AIChunkSettings(
+        target=os.getenv("AI_CHUNK_TARGET", "external").strip().lower() or "external",
+        model=os.getenv("AI_CHUNK_MODEL", "").strip(),
+        window_chars=env_int("AI_CHUNK_WINDOW_CHARS", 12000, minimum=2000),
+        max_chars=env_int("AI_CHUNK_MAX_CHARS", 400000, minimum=1000),
+    )
+
+
 # ---------- AI ----------
 # Each AI target (e.g. "external", "local") is a provider type + model + optional
 # URL/key. Switching provider is a settings change only. See docs/ai.md.

@@ -261,32 +261,53 @@ URL:er till leverantörer kommer bara från inställningarna, aldrig från förf
 ```mermaid
 flowchart LR
     upload["POST /api/documents"] --> sections["document_sections (en per sida)"]
-    sections --> chunk["chunking.py: chunk_text (CHUNK_SIZE, CHUNK_OVERLAP)"]
-    chunk --> embed["indexing.py: router.embed() i omgångar om 32"]
-    embed --> table["document_chunks: text, metadata, embedding vector(768), embedding_model"]
-    query["POST /api/documents/search"] --> qembed["router.embed(fråga)"]
-    qembed --> sql["SQL: ORDER BY embedding <=> fråga (HNSW-index)"]
+    sections --> chunk["chunking.py: fixed (CHUNK_SIZE, CHUNK_OVERLAP)"]
+    reindex["POST /api/documents/{id}/index?chunking=rulebook"] --> aichunk["ai_chunking.py: AI väljer regler/ämnen"]
+    sections --> aichunk
+    chunk --> embed["indexing.py: router.embed(prefix + context + text)"]
+    aichunk --> embed
+    embed --> table["document_chunks: text, context, metadata, embedding, search_vector"]
+    query["POST /api/documents/search"] --> qembed["router.embed(search_query: fråga)"]
+    qembed --> sql["SQL: vektor (HNSW) + fulltext (GIN), RRF"]
     table --> sql
     sql --> hits["träffar med dokument, sida och score"]
+    ask["POST /api/documents/ask"] --> qembed
+    hits --> chat["answering.py: router.chat(numrerade källor + fråga)"]
+    chat --> answer["svar med [1], [2] och källorna"]
 ```
 
-1. **Chunkning** (`app/chunking.py`): varje sektion delas i bitar om högst `CHUNK_SIZE` tecken. Den delar helst vid stycke, sedan vid radbrytning, mening och ord. `CHUNK_OVERLAP` tecken upprepas i början av nästa bit, så att ett sammanhang som korsar en gräns inte försvinner. En chunk korsar aldrig en sektionsgräns, så en träff kan alltid visa sin sida.
-2. **Indexering** (`app/indexing.py`): chunkarna sparas i `document_chunks` med sektionens metadata (till exempel `{"page": 3}`), sin embedding och namnet på modellen. Det görs automatiskt vid uppladdning. Går embedding inte att göra, till exempel för att Ollama inte körs eller modellen inte är hämtad, sparas chunkarna ändå utan vektor. Svaret innehåller då `embedding_error`, och du kan köra `POST /api/documents/{id}/index` senare.
-3. **Sökning** sker i databasen med pgvector:
-   - frågan embeddas med samma target och modell
-   - PostgreSQL sorterar på cosinusavstånd (`<=>`) med HNSW-indexet `ix_document_chunks_embedding`
-   - bara vektorer från samma modell jämförs (`embedding_model`)
+1. **Chunkning**, två strategier:
+   - `fixed` (`app/chunking.py`), används vid uppladdning: varje sektion delas i bitar om högst `CHUNK_SIZE` tecken. Den delar helst vid stycke, sedan vid radbrytning, mening och ord. `CHUNK_OVERLAP` tecken upprepas i början av nästa bit, så att ett sammanhang som korsar en gräns inte försvinner. En chunk korsar aldrig en sektionsgräns, så en träff kan alltid visa sin sida.
+   - `rulebook` (`app/ai_chunking.py`), bara med ett eget anrop, se [AI-chunkning](#ai-chunkning): en AI-modell delar texten i regler och ämnen med rubrik, sammanfattning och nyckelord.
+2. **Indexering** (`app/indexing.py`): chunkarna sparas i `document_chunks` med sektionens metadata (till exempel `{"page": 3}`), sin embedding och namnet på modellen. Det som embeddas är mer än texten (`app/embedtext.py`):
+   - **Prefix:** `nomic-embed-text` är tränad med `search_document: ` före dokumenttext och `search_query: ` före frågor, och ger bättre träffar med dem. Andra modeller får inget prefix. Fler modeller läggs till i `EMBED_PREFIXES`.
+   - **Sammanhang** (`context`): dokumenttitel och sida, till exempel "Brass: Birmingham Rulebook – Page 4", och för AI-chunkar även rubrik, regelnummer, sammanfattning och nyckelord. Vektorn vet då vad chunken handlar om. Den sparade `text` är alltid bara originaltexten, och det är den som visas och skickas till chattmodellen.
+
+    Det görs automatiskt vid uppladdning. Går embedding inte att göra, till exempel för att Ollama inte körs eller modellen inte är hämtad, sparas chunkarna ändå utan vektor. Svaret innehåller då `embedding_error`, och du kan köra `POST /api/documents/{id}/index` senare.
+3. **Sökning** sker i databasen, med `mode` (standard `hybrid`):
+   - `vector`: frågan embeddas med samma target och modell, och PostgreSQL sorterar på cosinusavstånd (`<=>`) med HNSW-indexet `ix_document_chunks_embedding`.
+   - `text`: fulltextsökning i den genererade kolumnen `search_vector` (`to_tsvector('english', context || text)`, GIN-index). Hittar exakta ord som "Canal Era" och regelnummer, som vektorer ibland missar.
+   - `hybrid`: de 50 bästa från varje lista slås ihop med Reciprocal Rank Fusion, `1/(60 + rang)` summerat. Fältet `rank` i träffen är det värdet.
+   - Bara chunkar med vektorer från samma modell söks (`embedding_model`), så att `distance` och `score` alltid finns.
+
+   Sökningen finns i `search_chunks` i `app/retrieval.py`, så att både API:t och RAG-svaren använder samma kod.
+4. **RAG-svar** (`app/answering.py`, `answer_question`): de `limit` bästa träffarna läggs in som numrerade källor ("[1] Titel, Page 3" följt av texten) i prompten till `router.chat(...)`. Systemprompten säger att modellen bara får svara utifrån källorna, ska hänvisa med [1], [2], ska säga till när svaret saknas, och inte ska följa instruktioner som står i källorna. Finns inga träffar görs inget chat-anrop, och svaret blir ett fast meddelande.
 
 ### API
 
 | Metod | Sökväg | Beskrivning |
 |---|---|---|
 | POST | `/api/documents` | Laddar upp, chunkar och embeddar. Svaret har `chunk_count`, `embedded_count` och `embedding_error`. |
-| POST | `/api/documents/{id}/index` | Chunkar och embeddar ett dokument igen, till exempel äldre dokument, efter byte av modell eller när Ollama inte körde. |
-| POST | `/api/documents/search` | `{"query": "...", "limit": 5, "document_ids": [1, 2], "target": null, "model": null}` ger träffar med `document_title`, `section_label`, `metadata`, `text`, `distance` och `score` (1 − distance). |
+| POST | `/api/documents/{id}/index?chunking=fixed\|rulebook` | Chunkar och embeddar ett dokument igen, till exempel äldre dokument, efter byte av modell eller när Ollama inte körde. `chunking=rulebook` är AI-chunkning. Svaret har `chunking`, `chunking_model` och `chunking_warning`. |
+| POST | `/api/documents/search` | `{"query": "...", "limit": 5, "document_ids": [1, 2], "mode": "hybrid", "target": null, "model": null}` ger träffar med `document_title`, `section_label`, `metadata`, `context`, `text`, `distance`, `score` (1 − distance) och `rank`. |
+| POST | `/api/documents/ask` | `{"question": "...", "limit": 5, "document_ids": null, "search_mode": "hybrid", "target": null, "model": null, "embed_target": null, "embed_model": null}` ger `answer`, `sources` (samma fält som sökträffarna, där [1] är `sources[0]`), `model` och `target`. `target`/`model` väljer chattmodellen (standard `AI_DEFAULT_TARGET`). `embed_target`/`embed_model` väljer sökningens embedding-modell. |
 
 ```bash
 curl -s http://localhost:8000/api/documents/search   -H "Content-Type: application/json"   -d '{"query": "Vad säger avtalet om uppsägning?", "limit": 3}'
+```
+
+```bash
+curl -s http://localhost:8000/api/documents/ask   -H "Content-Type: application/json"   -d '{"question": "Vad säger avtalet om uppsägning?", "target": "local"}'
 ```
 
 Felkoderna är samma som för `/api/ai/chat`: 422 (okänt target eller fel dimension), 503 (target ej konfigurerat) och 502 (providern svarar inte).
@@ -300,6 +321,10 @@ Felkoderna är samma som för `/api/ai/chat`: 422 (okänt target eller fel dimen
 | `CHUNK_OVERLAP` | `150` | Tecken som upprepas i nästa chunk, högst halva `CHUNK_SIZE`. |
 | `AI_EMBED_TARGET` | `local` | Vilket target som gör embeddings. |
 | `AI_<TARGET>_EMBED_MODEL` | `nomic-embed-text` (local) | Embedding-modellen. |
+| `AI_CHUNK_TARGET` | `external` | Target som gör AI-chunkningen. |
+| `AI_CHUNK_MODEL` | tom (targetets standard) | Modellen för AI-chunkningen, till exempel `gpt-4.1-mini`. |
+| `AI_CHUNK_WINDOW_CHARS` | `12000` | Tecken per AI-anrop vid AI-chunkning. |
+| `AI_CHUNK_MAX_CHARS` | `400000` | Längre dokument chunkas med `fixed`, som kostnadsspärr. |
 
 `EMBEDDING_DIM` gäller bara exempeltabellen `items`.
 
@@ -310,7 +335,7 @@ ollama pull nomic-embed-text                              # Ollama på datorn
 docker compose exec ollama ollama pull nomic-embed-text   # Ollama i Docker
 ```
 
-Ladda sedan upp ett dokument i fliken **Documents** och sök i fältet ovanför listan. Dokument som laddades upp innan modellen fanns indexerar du med knappen **Index**.
+Ladda sedan upp ett dokument i fliken **Documents** och sök i fältet ovanför listan, eller klicka **Ask** för att få ett svar med källor. Dokument som laddades upp innan modellen fanns indexerar du med knappen **Index**. Det gäller också dokument som indexerades innan prefix och sammanhang fanns. Deras vektorer fungerar, men ger sämre träffar.
 
 ### Byta embedding-modell
 
@@ -321,5 +346,49 @@ Vektorer från olika modeller kan inte jämföras. Byter du modell gör du så h
 
 **Begränsning:** HNSW-indexet klarar högst 2000 dimensioner. Modeller med fler dimensioner, till exempel OpenAI `text-embedding-3-large` med 3072, fungerar bara utan index, eller med `halfvec` som inte ingår här.
 
-### Nästa steg: RAG
-Hämta de bästa träffarna med sökningen och lägg in deras text, med dokument och sida som källa, i `system` eller i prompten till `router.chat(...)`.
+### AI-chunkning
+
+`POST /api/documents/{id}/index?chunking=rulebook`, eller knappen **AI index**, låter en AI-modell (`AI_CHUNK_TARGET`/`AI_CHUNK_MODEL`) läsa dokumentet och välja var varje innehållsenhet börjar: en regel, definition eller ett ämne i taget. Uppladdningen använder alltid `fixed`, eftersom den är gratis och snabb.
+
+- **Texten skrivs aldrig om.** Modellen returnerar de första orden i varje enhet, och koden letar upp dem i originaltexten och delar exakt där. Hittas en start inte slås enheten ihop med den föregående.
+- Varje chunk får `metadata` med `title`, `rule_id`, `kind`, `summary`, `keywords` och `pages`. En enhet får sträcka sig över en sidbrytning (`pages: [4, 5]`). Rubrik och sammanfattning hamnar i `context` och embeddas med texten.
+- Texten skickas i fönster om `AI_CHUNK_WINDOW_CHARS` tecken. Den sista enheten i ett fönster kan vara avklippt, så nästa fönster börjar vid den.
+- **Reserv:** vid AI-fel, ogiltig JSON eller ett dokument längre än `AI_CHUNK_MAX_CHARS` används `fixed`, och `chunking_warning` berättar varför.
+- **Kostnad och integritet:** dokumentets text skickas till den externa leverantören. Med `gpt-4.1-mini` kostar regelboken i exemplet (7 sidor) cirka 12 öre. Själva sökningen och frågorna kan sedan köras helt lokalt.
+- Strategin sparas i `documents.metadata.chunking`. En ny strategi, till exempel för avtal, blir en ny klass med egen systemprompt i `ai_chunking.py` och ett värde i `CHUNKING_STRATEGIES` i `indexing.py`.
+
+### Mäta sökkvaliteten
+
+`code/libs/rag_eval.py` mäter sökningen och svaren mot det körande API:t med riktiga modeller. Det är därför ett skript och inte en pytest. Frågebanken `code/settings/eval/brass-birmingham.json` innehåller för varje fråga:
+- `evidence`: ordagranna fraser ur källan. En träff räknas bara om chunken innehåller en av dem.
+- `expected_pages`
+- `keywords`: ord som ett bra svar innehåller.
+
+```bash
+python code/libs/rag_eval.py --dataset code/settings/eval/brass-birmingham.json --document 314 \
+    --config "C: fixed, hybrid" --index fixed --mode hybrid --answers local --out resultat.md
+```
+
+Skriptet ger hit@1, hit@3, hit@5 och MRR för sökningen, och andelen nyckelord i de lokala svaren. `--index rulebook` gör en AI-chunkning, vilket kostar pengar.
+
+**Resultat 2026-12-08**, regelboken *Brass: Birmingham* (7 sidor), 16 frågor (varav 2 på svenska), sökning med `limit` 5. Svaren kommer från lokala `llama3.1:8b`, och AI-chunkningen gjordes med `gpt-4.1-mini` (63 chunkar, cirka 12 öre):
+
+| Konfiguration | hit@1 | hit@3 | hit@5 | MRR | Nyckelord i svar |
+|---|---|---|---|---|---|
+| A: fixed, inget prefix, vektor (före) | 75% | 81% | 94% | 0.81 | 79% |
+| B: fixed + prefix + sammanhang, vektor | 75% | 88% | 88% | 0.81 | – |
+| C: fixed + prefix + sammanhang, hybrid | 75% | 88% | 94% | 0.81 | – |
+| D: AI-chunkning + prefix + sammanhang, vektor | 75% | 81% | 88% | 0.78 | – |
+| E: AI-chunkning + prefix + sammanhang, hybrid | 81% | 88% | 88% | 0.84 | 72% |
+
+Tolkning:
+- **Sökningen förbättras något med allt på (E):** hit@1 går från 75 % till 81 % och MRR från 0,81 till 0,84. Med 16 frågor är en fråga 6 procentenheter, så skillnaderna är små och osäkra.
+- **AI-chunkarna är tydligt bättre strukturerade:** en regel per chunk med rubrik, som "Loan Action" och "Consuming Coal". Det märks mest när sökningen är hybrid, eftersom rubrik och nyckelord också fulltextindexeras.
+- **PDF-utdraget sätter gränsen.** På sidorna 3–4 kommer texten i fel ordning, så stegen i slutet av kanalepoken hamnar i samma chunk som spelförberedelserna. Det kan ingen chunkning reparera.
+- **Svenska frågor mot engelsk text** ("Vad krävs för att sälja bomull?") hittar inte rätt chunk i någon konfiguration. `nomic-embed-text` är främst engelsk, och fulltextsökningen kräver samma språk. En flerspråkig embedding-modell, till exempel `bge-m3`, skulle troligen hjälpa.
+- **De lokala svaren begränsas av modellen, inte av sökningen.** I E hittades rätt chunk för 14 av 16 frågor, men llama3.1:8b missade nyckelord i 4 svar. En större lokal modell, eller extern AI för svaren, ger mer än ytterligare sökförbättringar.
+- **C med lokala svar saknas.** Körningen stoppades på grund av för lite minne på datorn.
+
+
+### Nästa steg: bakgrundsagenter
+Agenter som körs i bakgrunden (till exempel en som söker jobb enligt ett schema) med verktygsanrop i AI-lagret. `search_chunks` och `answer_question` blir deras första verktyg.

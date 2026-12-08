@@ -169,6 +169,12 @@ class IndexRead(BaseModel):
     embedded_count: int
     embedding_model: str | None
     embedding_error: str | None
+    chunking: str  # strategy actually used: fixed or rulebook
+    chunking_model: str | None = None  # AI model that chose the chunks
+    chunking_warning: str | None = None  # why AI chunking fell back to fixed
+
+
+SearchMode = Literal["vector", "text", "hybrid"]
 
 
 class DocumentSearchRequest(BaseModel):
@@ -178,6 +184,8 @@ class DocumentSearchRequest(BaseModel):
     # Must be the same target/model that embedded the documents (default AI_EMBED_TARGET).
     target: str | None = None
     model: str | None = None
+    # hybrid = vector + full-text search merged (best in general); vector or text alone.
+    mode: SearchMode = "hybrid"
 
     @field_validator("query")
     @classmethod
@@ -193,10 +201,39 @@ class DocumentSearchHit(BaseModel):
     document_title: str
     section_id: int
     section_label: str | None
-    metadata: dict
+    metadata: dict  # AI chunks: title, rule_id, kind, summary, keywords, pages
+    context: str = ""  # what was embedded before the text (document, page, AI summary)
     text: str
     distance: float  # cosine distance, 0 = same direction
     score: float  # 1 - distance
+    rank: float  # fused rank (Reciprocal Rank Fusion), the sort order
+
+
+class DocumentAskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=5, ge=1, le=20)  # number of chunks given as sources
+    document_ids: list[int] | None = Field(default=None, max_length=1000)
+    # Chat model that writes the answer (default AI_DEFAULT_TARGET).
+    target: str | None = None
+    model: str | None = None
+    # Embedding model for the search: must be the one that embedded the documents.
+    embed_target: str | None = None
+    embed_model: str | None = None
+    search_mode: SearchMode = "hybrid"
+
+    @field_validator("question")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("question must not be blank")
+        return value
+
+
+class DocumentAnswer(BaseModel):
+    answer: str
+    sources: list[DocumentSearchHit]  # [1] in the answer is sources[0]
+    model: str | None  # null when no source was found and no model was asked
+    target: str | None
 
 
 # ---------- AI ----------
